@@ -133,7 +133,6 @@ struct RouteWeight {
     float weight = 0.0f;
 };
 
-#if !defined(FLINT_SYCL) || !defined(__SYCL_DEVICE_ONLY__)
 // Flint's router: sigmoid of the router logits, the top `k` of them, optionally renormalized over
 // the selected experts, then multiplied by `scale`. Ties break towards the lower expert index.
 // Host only: it allocates.
@@ -155,6 +154,5 @@ inline std::vector<RouteWeight> route_top_k(const float* router_logits, uint32_t
     }
     return out;
 }
-#endif
 
 }  // namespace flint

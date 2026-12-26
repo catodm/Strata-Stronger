@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <tuple>
 
 #include "flint_math.hpp"
 #include "flint_quant_decode.hpp"
@@ -41,10 +42,13 @@
     do {                                                                                \
         const long flint_n_ = static_cast<long>(threads);                               \
         if (flint_n_ > 0) {                                                             \
+            const auto flint_args_ = std::make_tuple(__VA_ARGS__);                      \
             ::flint::sycl_queue().parallel_for(                                         \
                 sycl::range<1>(static_cast<size_t>(flint_n_)),                          \
-                [=](sycl::id<1> flint_id_) {                                            \
-                    kernel(static_cast<long>(flint_id_[0]), __VA_ARGS__);               \
+                [flint_args_](sycl::id<1> flint_id_) {                                  \
+                    std::apply([&](auto... flint_a_) {                                  \
+                        kernel(static_cast<long>(flint_id_[0]), flint_a_...);           \
+                    }, flint_args_);                                                    \
                 });                                                                     \
         }                                                                               \
     } while (0)
