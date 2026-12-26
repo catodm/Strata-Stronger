@@ -373,9 +373,16 @@ def check_toolkit(plan: Plan, args) -> None:
         version = info.read_text(encoding="utf-8").strip().split("-")[0] if info.is_file() else ""
     elif backend == "sycl":
         exe = shutil.which("icpx") or shutil.which("icx")
+        if not exe and plan["platform"].startswith("windows"):
+            root = Path(args.oneapi or os.environ.get("ONEAPI_ROOT") or "")
+            candidate = root / "compiler" / "latest" / "bin" / "icx.exe"
+            if candidate.is_file():
+                exe = str(candidate)
         if exe:
             got = subprocess.run([exe, "--version"], capture_output=True, text=True).stdout
             version = next((w for w in got.replace(",", " ").split() if w[:1].isdigit() and "." in w), "")
+        if not version:
+            version = getattr(args, "toolkit_version", "") or ""
     finalize_build_id(plan, version)
 
 
@@ -401,10 +408,13 @@ def stage_files(plan: Plan, stage: Path, exe: Path) -> None:
             os.chmod(stage / plan["program"], 0o755)
 
 
-def version_line(stage: Path, plan: Plan) -> str:
+def version_line(stage: Path, plan: Plan, extra_path: list[Path] | None = None) -> str:
     env = dict(os.environ)
     if os.name != "nt":
         env["LD_LIBRARY_PATH"] = str(stage) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+    elif plan["platform"].startswith("windows"):
+        dirs = [stage] + [d for d in (extra_path or []) if d.is_dir()]
+        env["PATH"] = os.pathsep.join(str(d) for d in dirs) + os.pathsep + env.get("PATH", "")
     out = subprocess.run([str(stage / plan["program"]), "--version"], capture_output=True, text=True, timeout=60, env=env, cwd=stage)
     return (out.stdout.strip().splitlines() or [""])[0]
 
@@ -426,11 +436,27 @@ def execute(plan: Plan, args) -> int:
         os.environ["CUDA_PATH"] = root
         os.environ["PATH"] = str(Path(root) / "bin") + os.pathsep + os.environ.get("PATH", "")
         plan["configure"] += [f"-DCMAKE_CUDA_COMPILER={Path(root).as_posix()}/bin/nvcc.exe", f"-DCUDAToolkit_ROOT={Path(root).as_posix()}"]
+    runtime_path: list[Path] = []
     if backend == "hip":
         rocm = Path(args.rocm or os.environ.get("ROCM_PATH") or os.environ.get("HIP_PATH") or "/opt/rocm")
         for key in ("HIP_PATH", "ROCM_PATH"):
             os.environ[key] = str(rocm)
         plan["configure"] += [f"-DCMAKE_PREFIX_PATH={rocm.as_posix()}"]
+        runtime_path.append(rocm / "bin")
+        if plat.startswith("windows"):
+            os.environ.setdefault("HIP_PLATFORM", "amd")
+            clang = rocm / "lib" / "llvm" / "bin" / "clang++.exe"
+            device_libs = rocm / "lib" / "llvm" / "amdgcn" / "bitcode"
+            plan["configure"] += [
+                f"-DCMAKE_CXX_COMPILER={clang.as_posix()}",
+                f"-DCMAKE_HIP_COMPILER={clang.as_posix()}",
+                f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={rocm.as_posix()}",
+                f"-DCMAKE_HIP_FLAGS=--rocm-device-lib-path={device_libs.as_posix()}",
+            ]
+            os.environ["PATH"] = str(rocm / "bin") + os.pathsep + os.environ.get("PATH", "")
+    elif backend == "sycl" and plat.startswith("windows"):
+        oneapi = Path(args.oneapi or os.environ.get("ONEAPI_ROOT") or "")
+        runtime_path += [oneapi / sub / "latest" / "bin" for sub in ("compiler", "tcm", "umf", "ocloc")]
 
     build = Path(plan["build_dir"])
     out = Path(plan["out"])
@@ -473,7 +499,7 @@ def execute(plan: Plan, args) -> int:
                     if dll.stem.lower().endswith("d"):
                         continue
                     shutil.copy2(dll, stage / dll.name)
-        first = version_line(stage, plan)
+        first = version_line(stage, plan, runtime_path)
         words = first.split()
         if len(words) < 2 or words[0] != PROGRAM or words[1] != plan["version"]:
             print(f"build.py: `{plan['program']} --version` said {first!r}, expected '{plan['version_line_prefix']} ...'", file=sys.stderr)
@@ -491,7 +517,8 @@ def execute(plan: Plan, args) -> int:
             elif backend == "sycl":
                 oneapi = Path(args.oneapi or os.environ.get("ONEAPI_ROOT") or "")
                 sbin = oneapi / "compiler" / "latest" / "bin"
-                search += ["--search", str(sbin), "--search", str(oneapi / "tcm" / "latest" / "bin")]
+                search += ["--search", str(sbin), "--search", str(oneapi / "tcm" / "latest" / "bin"),
+                           "--search", str(oneapi / "umf" / "latest" / "bin")]
             if vcvars:
                 vc = Path(vcvars).resolve().parents[2]
                 found = sorted((vc / "Redist" / "MSVC").glob("*/x64/Microsoft.VC*.CRT"))
