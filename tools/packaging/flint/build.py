@@ -459,6 +459,13 @@ def execute(plan: Plan, args) -> int:
             cmd = [sys.executable, str(PACK / "collect_libs.py"), "--binary", str(exe), "--out", str(stage)] + [x for d in libsearch for x in ("--search", d)]
             cmd += extra
             sh(cmd)
+            if backend in ("hip", "sycl"):
+                patchelf = shutil.which("patchelf")
+                if not patchelf:
+                    raise SystemExit("build.py: patchelf is not on PATH (a Linux HIP/SYCL package needs $ORIGIN RUNPATH on the program and its bundled libraries)")
+                for f in sorted(stage.iterdir()):
+                    if f.is_file() and not f.is_symlink() and (f.name == plan["program"] or ".so" in f.name):
+                        sh([patchelf, "--set-rpath", "$ORIGIN", str(f)])
         elif plat.startswith("windows") and backend == "sycl":
             sbin = Path(args.oneapi or os.environ.get("ONEAPI_ROOT") or "") / "compiler" / "latest" / "bin"
             for pattern in ("ur_*.dll", "umf*.dll"):
