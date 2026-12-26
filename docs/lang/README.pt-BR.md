@@ -49,7 +49,7 @@ Roda diretamente de GGUF em **placas de vídeo a partir de 12 GiB** em NVIDIA, A
 | --- | --- |
 | **Unsloth** | UD-IQ1\_M, UD-IQ2\_XXS, UD-Q2\_K\_XL, UD-IQ3\_XXS, UD-Q3\_K\_XL, UD-Q4\_K\_XL, UD-Q5\_K\_XL, UD-Q6\_K\_XL, Q8\_0, BF16 |
 
-Recursive Flint / Flint v1.1 é um modelo Mixture-of-Experts de 39,8 B parâmetros (cerca de 2,5 B ativos, Apache-2.0). Funciona diretamente de GGUF em placas NVIDIA CUDA (Windows/Linux, validado), AMD ROCm/HIP (Windows/Linux), Intel Arc SYCL (Windows/Linux) e Apple Metal (macOS arm64); os caminhos AMD, Intel e Apple Silicon estão implementados, mas não foram testados em hardware real nesta compilação: os pesos são lidos do arquivo, a placa guarda o cache da conversa e os buffers de trabalho, e o cache pode transbordar para a RAM. Somente texto, uma requisição por vez, contexto de 4K a 64K; sem camada de rascunho nesta versão.
+Recursive Flint / Flint v1.1 é um modelo Mixture-of-Experts de 39,8 B parâmetros (cerca de 2,5 B ativos, Apache-2.0). Funciona diretamente de GGUF em placas NVIDIA CUDA (Windows/Linux, validado), AMD ROCm/HIP (Windows/Linux), Intel Arc SYCL (Windows/Linux) e Apple Metal (macOS arm64); o caminho AMD HIP passou na suíte de testes do motor em uma Radeon 780M (gfx1100, ROCm 7.17 Linux); outras placas AMD e os caminhos Intel e Apple não foram testados em hardware real nesta compilação: os pesos são lidos do arquivo, a placa guarda o cache da conversa e os buffers de trabalho, e o cache pode transbordar para a RAM. Somente texto, uma requisição por vez, contexto de 4K a 64K; sem camada de rascunho nesta versão.
 
 [Model card](https://huggingface.co/RecursiveSI/flint-v1.1) · [Unsloth GGUF](https://huggingface.co/unsloth/flint-v1.1-GGUF) · [Engine guide](../FLINT.md)
 
@@ -208,13 +208,13 @@ Prefere o terminal? Instale o Strata e execute **`strata launch`**.
 **Linux / Mac**
 
 ```sh
-curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/Niko1221/Strata/releases/latest/download/install.sh -o install.sh && sh install.sh
+curl -fsSL --connect-timeout 15 --max-time 120 https://github.com/catodm/Strata-Stronger/releases/latest/download/install.sh -o install.sh && sh install.sh
 ```
 
 **Windows PowerShell**
 
 ```powershell
-irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/install.ps1 | iex
+irm -TimeoutSec 120 https://github.com/catodm/Strata-Stronger/releases/latest/download/install.ps1 | iex
 ```
 
 No Windows, abra um novo terminal depois. Em seguida:

@@ -399,7 +399,8 @@ END_TEXTS = ("<|end_of_text|>", "<|user|>", "<|observation|>", "<|developer|>")
 #: All four GPU lanes are implemented. CUDA is hardware-validated (RTX 3080); HIP, SYCL and Metal
 #: are written from scratch but have not been hardware-tested in this build.
 BACKENDS = ("cuda", "hip", "sycl", "metal")
-UNTESTED_BACKENDS = ("hip", "sycl", "metal")
+UNTESTED_BACKENDS = ("sycl", "metal")   # HIP has passed the engine test suite on Radeon 780M (gfx1100, ROCm 7.17, Linux)
+PREVIEW_BACKENDS = ("hip", "sycl", "metal")
 SHIPPED_BACKENDS = {
     "windows-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False},
     "linux-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False},
@@ -487,14 +488,18 @@ def not_shipped_words(backend: str | None) -> str:
 
 
 def backend_untested(backend: str | None) -> bool:
-    """True for a written-but-not-hardware-validated lane (AMD HIP, Intel SYCL, Apple Metal)."""
+    """True for a lane that has not been run on real hardware yet (Intel SYCL, Apple Metal).
+    The AMD HIP lane has passed its engine test suite on a Radeon 780M (gfx1100, ROCm 7.17, Linux); other AMD cards remain untested."""
     return str(backend or "cuda").lower() in UNTESTED_BACKENDS
 
 
 def preview_words(backend: str | None) -> str | None:
-    """One plain line for a backend that ships as an untested preview, or None for the validated CUDA lane."""
+    """One plain preview line for a lane that is not fully hardware-qualified, or None for the validated CUDA lane."""
     be = str(backend or "cuda").lower()
-    if be not in UNTESTED_BACKENDS:
+    if be == "hip":
+        return ("Recursive Flint v1.1 on AMD ROCm / HIP is a preview: validated on Radeon 780M (gfx1100) with ROCm 7.17 on Linux; "
+                "other AMD cards are untested preview.")
+    if be not in PREVIEW_BACKENDS:
         return None
     label = _BACKEND_LABELS.get(be, be)
     return f"Recursive Flint v1.1 on {label} is an untested preview: the lane is implemented but has not been run on this hardware by the build team."

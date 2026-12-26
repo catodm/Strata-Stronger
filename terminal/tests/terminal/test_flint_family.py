@@ -150,10 +150,15 @@ def test_backends_and_preview_flags():
     assert not fam.backend_shipped("metal", "linux-x86_64")
     assert not fam.backend_shipped("hip", "linux-aarch64")
     for backend in ("hip", "sycl", "metal"):
+        assert "preview" in (fam.preview_words(backend) or "")
+        row = __import__("strata_control.flint_fit", fromlist=["fit_row"]).fit_row("UD-Q4_K_XL", 20, 32, backend=backend)
+        assert row["shipped"] is True and row["backend_words"] is None
+        assert row["preview_words"] == fam.preview_words(backend)
+    assert "Radeon 780M (gfx1100) with ROCm 7.17" in fam.preview_words("hip")
+    assert "untested preview" in fam.preview_words("hip")
+    for backend in ("sycl", "metal"):
         assert fam.backend_untested(backend)
         assert "untested preview" in (fam.preview_words(backend) or "")
-        row = flint_fit_row = __import__("strata_control.flint_fit", fromlist=["fit_row"]).fit_row("UD-Q4_K_XL", 20, 32, backend=backend)
-        assert row["shipped"] is True and row["backend_words"] is None
-        assert "untested preview" in (row["preview_words"] or "")
     assert not fam.backend_untested("cuda") and fam.preview_words("cuda") is None
+    assert not fam.backend_untested("hip")
     assert __import__("strata_control.flint_fit", fromlist=["fit_row"]).fit_row("UD-Q4_K_XL", 20, 32, backend="cuda")["preview_words"] is None
