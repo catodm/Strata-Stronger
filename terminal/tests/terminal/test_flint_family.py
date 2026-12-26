@@ -140,3 +140,20 @@ def test_setup_and_mcp_catalog():
     assert app.flint_size("flint", "UD-Q4_K_XL")["vision"] is False
     row = app.flint_fit_row("UD-Q4_K_XL", 32, [{"usable": True, "vram_gb": 20.0, "vendor": "nvidia", "arch": "sm_86"}])
     assert row is not None and row["build"] == "UD-Q4_K_XL"
+
+
+def test_backends_and_preview_flags():
+    assert fam.BACKENDS == ("cuda", "hip", "sycl", "metal")
+    assert fam.backend_shipped("cuda", "windows-x86_64") and fam.backend_shipped("hip", "windows-x86_64") and fam.backend_shipped("sycl", "windows-x86_64")
+    assert fam.backend_shipped("cuda", "linux-x86_64") and fam.backend_shipped("hip", "linux-x86_64") and fam.backend_shipped("sycl", "linux-x86_64")
+    assert fam.backend_shipped("metal", "macos-arm64")
+    assert not fam.backend_shipped("metal", "linux-x86_64")
+    assert not fam.backend_shipped("hip", "linux-aarch64")
+    for backend in ("hip", "sycl", "metal"):
+        assert fam.backend_untested(backend)
+        assert "untested preview" in (fam.preview_words(backend) or "")
+        row = flint_fit_row = __import__("strata_control.flint_fit", fromlist=["fit_row"]).fit_row("UD-Q4_K_XL", 20, 32, backend=backend)
+        assert row["shipped"] is True and row["backend_words"] is None
+        assert "untested preview" in (row["preview_words"] or "")
+    assert not fam.backend_untested("cuda") and fam.preview_words("cuda") is None
+    assert __import__("strata_control.flint_fit", fromlist=["fit_row"]).fit_row("UD-Q4_K_XL", 20, 32, backend="cuda")["preview_words"] is None

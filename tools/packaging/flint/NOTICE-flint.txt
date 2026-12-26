@@ -7,7 +7,7 @@ Unsloth dynamic (UD), Q8_0 and BF16 GGUF packs by Unsloth (https://huggingface.c
 
 Third-party APEX quantizations (not official Flint builds): LocalAI / mudler (mudler/flint-APEX-GGUF, mudler/Flint-v1.1-APEX-GGUF, mudler/Flint-v1.1-abliterated-APEX-GGUF; abliterated base weights by orcarouter) and Myric (Myric/Flint-APEX-GGUF). APEX is a role and layer precision strategy over ordinary GGUF tensor types; those catalog entries carry their own credit and note.
 
-This engine is CUDA only in this release; HIP, Metal and SYCL engines are not included.
+The engine ships NVIDIA CUDA, AMD ROCm/HIP, Intel oneAPI SYCL and Apple Metal lanes. The CUDA lane is hardware-validated; the HIP, SYCL and Metal lanes are implemented but have not been hardware-tested by the build team.
 
-Third-party runtime libraries bundled in this package (CUDA runtime libraries, Microsoft Visual C++ runtime on Windows) retain their respective licenses:
+Third-party runtime libraries bundled in this package (CUDA runtime libraries; AMD ROCm/HIP runtime libraries; Intel oneAPI SYCL runtime libraries; Microsoft Visual C++ runtime on Windows) retain their respective licenses:
 see the licenses/ folder of this package and the notices folder of the Strata release. Model weights and tokenizers are NOT part of this package and are downloaded separately.

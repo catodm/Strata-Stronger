@@ -102,6 +102,12 @@ def build_id_problems(folder: Path, component) -> list[str]:
             out.append(f"build_id {bid!r} does not end with -{word} for {component.platform}")
         if component.backend == "cuda" and "+cuda" not in bid:
             out.append(f"build_id {bid!r} names no CUDA toolchain for cuda backend")
+        if component.backend == "hip" and "+rocm" not in bid:
+            out.append(f"build_id {bid!r} names no ROCm toolchain for hip backend")
+        if component.backend == "sycl" and "+oneapi" not in bid:
+            out.append(f"build_id {bid!r} names no oneAPI toolchain for sycl backend")
+        if component.backend == "metal" and "+metal" not in bid:
+            out.append(f"build_id {bid!r} names no Metal toolchain for metal backend")
     build = folder / "BUILD.json"
     if build.is_file():
         try:

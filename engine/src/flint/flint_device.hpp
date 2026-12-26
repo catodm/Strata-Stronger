@@ -1,8 +1,13 @@
-// flint_device.hpp - device memory for the Flint GPU lane, with a host emulation backend.
+// flint_device.hpp - device memory for the Flint GPU lane.
 //
-// With STRATA_ENABLE_CUDA the buffers are cudaMalloc'd and copies go through the CUDA runtime.
-// Without it the same code runs on host memory and the kernels run one thread at a time, which is
-// how the kernel math is tested on a machine with no GPU.
+// One backend is selected at compile time:
+//   FLINT_CUDA  - NVIDIA CUDA runtime (cudaMalloc / cudaMemcpy)
+//   FLINT_HIP   - AMD ROCm HIP runtime (hipMalloc / hipMemcpy)
+//   FLINT_SYCL  - Intel oneAPI DPC++ SYCL USM (malloc_device / queue.memcpy)
+//   (none)      - host emulation: the same buffers and kernels run on host memory, one thread at a time
+//
+// The Metal lane has its own translation unit and opaque implementation (flint_metal_engine.mm)
+// because Objective-C++ types cannot appear in this pure C++ header.
 
 #pragma once
 
@@ -15,6 +20,10 @@
 
 #if defined(FLINT_CUDA)
 #include <cuda_runtime.h>
+#elif defined(FLINT_HIP)
+#include <hip/hip_runtime.h>
+#elif defined(FLINT_SYCL)
+#include <sycl/sycl.hpp>
 #endif
 
 namespace flint {
@@ -62,7 +71,6 @@ private:
     size_t bytes_ = 0;
 };
 
-// Page-locked host staging memory, so host-to-device copies do not page.
 class PinnedBuffer {
 public:
     explicit PinnedBuffer(size_t bytes) : bytes_(bytes ? bytes : 1) {
@@ -83,6 +91,146 @@ private:
 };
 
 inline void device_synchronize() { device_check(cudaDeviceSynchronize(), "cudaDeviceSynchronize"); }
+
+#elif defined(FLINT_HIP)
+
+inline void device_check(hipError_t e, const char* what) {
+    if (e != hipSuccess) throw std::runtime_error(std::string(what) + ": " + hipGetErrorString(e));
+}
+
+inline const char* device_backend_name() { return "hip"; }
+
+class DeviceBuffer {
+public:
+    explicit DeviceBuffer(size_t bytes) : bytes_(bytes ? bytes : 1) {
+        device_check(hipMalloc(&ptr_, bytes_), "hipMalloc");
+    }
+    ~DeviceBuffer() {
+        if (ptr_) hipFree(ptr_);
+    }
+    DeviceBuffer(const DeviceBuffer&) = delete;
+    DeviceBuffer& operator=(const DeviceBuffer&) = delete;
+
+    void* data() { return ptr_; }
+    const void* data() const { return ptr_; }
+    size_t size() const { return bytes_; }
+
+    void copy_from_host(const void* src, size_t bytes, size_t offset = 0) {
+        if (offset + bytes > bytes_) throw std::runtime_error("device copy runs past the buffer");
+        device_check(hipMemcpy(static_cast<uint8_t*>(ptr_) + offset, src, bytes, hipMemcpyHostToDevice), "hipMemcpy H2D");
+    }
+    void copy_to_host(void* dst, size_t bytes, size_t offset = 0) const {
+        if (offset + bytes > bytes_) throw std::runtime_error("device copy runs past the buffer");
+        device_check(hipMemcpy(dst, static_cast<const uint8_t*>(ptr_) + offset, bytes, hipMemcpyDeviceToHost), "hipMemcpy D2H");
+    }
+    void copy_from_device(const DeviceBuffer& src, size_t bytes, size_t src_offset = 0, size_t dst_offset = 0) {
+        if (src_offset + bytes > src.bytes_ || dst_offset + bytes > bytes_) throw std::runtime_error("device copy runs past a buffer");
+        device_check(hipMemcpy(static_cast<uint8_t*>(ptr_) + dst_offset, static_cast<const uint8_t*>(src.ptr_) + src_offset, bytes,
+                               hipMemcpyDeviceToDevice),
+                     "hipMemcpy D2D");
+    }
+
+private:
+    void* ptr_ = nullptr;
+    size_t bytes_ = 0;
+};
+
+class PinnedBuffer {
+public:
+    explicit PinnedBuffer(size_t bytes) : bytes_(bytes ? bytes : 1) {
+        device_check(hipHostMalloc(&ptr_, bytes_, hipHostMallocDefault), "hipHostMalloc");
+    }
+    ~PinnedBuffer() {
+        if (ptr_) hipHostFree(ptr_);
+    }
+    PinnedBuffer(const PinnedBuffer&) = delete;
+    PinnedBuffer& operator=(const PinnedBuffer&) = delete;
+
+    void* data() { return ptr_; }
+    size_t size() const { return bytes_; }
+
+private:
+    void* ptr_ = nullptr;
+    size_t bytes_ = 0;
+};
+
+inline void device_synchronize() { device_check(hipDeviceSynchronize(), "hipDeviceSynchronize"); }
+
+#elif defined(FLINT_SYCL)
+
+inline const char* device_backend_name() { return "sycl"; }
+
+// One in-order queue for the lane. USM keeps the same raw-pointer buffers as the CUDA and HIP
+// lanes, so the kernels and GpuEngine share one implementation.
+inline sycl::queue& sycl_queue() {
+    try {
+        static sycl::queue q{sycl::gpu_selector_v, sycl::property::queue::in_order{}};
+        return q;
+    } catch (const std::exception& e) {
+        throw std::runtime_error(std::string("SYCL GPU unavailable: ") + e.what());
+    }
+}
+
+class DeviceBuffer {
+public:
+    explicit DeviceBuffer(size_t bytes) : bytes_(bytes ? bytes : 1) {
+        ptr_ = sycl::malloc_device(bytes_, sycl_queue());
+        if (!ptr_) throw std::runtime_error("sycl::malloc_device failed (out of device memory?)");
+    }
+    ~DeviceBuffer() {
+        if (ptr_) {
+            try { sycl::free(ptr_, sycl_queue()); } catch (...) { /* queue may already be gone at shutdown */ }
+        }
+    }
+    DeviceBuffer(const DeviceBuffer&) = delete;
+    DeviceBuffer& operator=(const DeviceBuffer&) = delete;
+
+    void* data() { return ptr_; }
+    const void* data() const { return ptr_; }
+    size_t size() const { return bytes_; }
+
+    void copy_from_host(const void* src, size_t bytes, size_t offset = 0) {
+        if (offset + bytes > bytes_) throw std::runtime_error("device copy runs past the buffer");
+        sycl_queue().memcpy(static_cast<uint8_t*>(ptr_) + offset, src, bytes).wait_and_throw();
+    }
+    void copy_to_host(void* dst, size_t bytes, size_t offset = 0) const {
+        if (offset + bytes > bytes_) throw std::runtime_error("device copy runs past the buffer");
+        sycl_queue().memcpy(dst, static_cast<const uint8_t*>(ptr_) + offset, bytes).wait_and_throw();
+    }
+    void copy_from_device(const DeviceBuffer& src, size_t bytes, size_t src_offset = 0, size_t dst_offset = 0) {
+        if (src_offset + bytes > src.bytes_ || dst_offset + bytes > bytes_) throw std::runtime_error("device copy runs past a buffer");
+        sycl_queue().memcpy(static_cast<uint8_t*>(ptr_) + dst_offset, static_cast<const uint8_t*>(src.ptr_) + src_offset, bytes).wait_and_throw();
+    }
+
+private:
+    void* ptr_ = nullptr;
+    size_t bytes_ = 0;
+};
+
+// Pinned host staging memory. malloc_host is USM host memory shared with the device.
+class PinnedBuffer {
+public:
+    explicit PinnedBuffer(size_t bytes) : bytes_(bytes ? bytes : 1) {
+        ptr_ = sycl::malloc_host(bytes_, sycl_queue());
+        if (!ptr_) throw std::runtime_error("sycl::malloc_host failed");
+    }
+    ~PinnedBuffer() {
+        if (ptr_) {
+            try { sycl::free(ptr_, sycl_queue()); } catch (...) { /* queue may already be gone at shutdown */ }
+        }
+    }
+    PinnedBuffer(const PinnedBuffer&) = delete;
+    PinnedBuffer& operator=(const PinnedBuffer&) = delete;
+
+    void* data() { return ptr_; }
+    size_t size() const { return bytes_; }
+
+private:
+    void* ptr_ = nullptr;
+    size_t bytes_ = 0;
+};
+
+inline void device_synchronize() { sycl_queue().wait_and_throw(); }
 
 #else  // host emulation
 

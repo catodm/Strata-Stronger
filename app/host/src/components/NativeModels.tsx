@@ -42,7 +42,7 @@ import { commitWarning } from '../lib/commit-warning';
 import { nativeCatalogModels, catalogVersionLabel, type CatalogVersion, fetchesPictures, hasKvChoice, HY4_FAMILY, LING_FAMILY, NEMOCHONK_FAMILY, NEMOCHONK_CONTEXTS, GLIMMER_FAMILY, GLIMMER_CONTEXTS, FLINT_FAMILY, FLINT_CONTEXTS, isNativeStrataFamily } from '../lib/native-catalog';
 import { nemochonkNotOfferedNote, nemochonkDraftingWanted, nemochonkDraftFitHardware, nemochonkKeepFitHardware, nemochonkRamKeepGib, nemochonkPeerFallbackNotice } from '../lib/nemochonk-catalog';
 import { glimmerNotOfferedNote } from '../lib/glimmer-catalog';
-import { flintNotOfferedNote } from '../lib/flint-catalog';
+import { flintNotOfferedNote, flintPreviewNote } from '../lib/flint-catalog';
 import { nemochonkPicturesDevice, nemochonkFitHardware, nemochonkPicturesNote } from '../lib/nemochonk-pictures';
 import { QWEN4_FAMILY, qwen4Contexts, qwen4LoopReady, qwen4MtpReady, qwen4KvPick, isQwen4GgufBuild, qwen4RamReserveHint, withWordTable, wordTableShownExtra } from '../lib/qwen4';
 import { VersionMemoryTooltip } from './VersionMemoryTooltip';
@@ -100,6 +100,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
     const nemoNotOffered = isNemoSelected ? nemochonkNotOfferedNote(selectedSize) : null;        // no engine for this computer in this release (offered false): nothing to load or download
     const glimmerNotOffered = isGlimmerSelected ? glimmerNotOfferedNote(selectedSize) : null;
     const flintNotOffered = isFlintSelected ? flintNotOfferedNote(selectedSize) : null;
+    const flintPreview = isFlintSelected && flint ? flintPreviewNote({ flint }) : null;
     const lingNoEngine = !!ling && ling.engine_exists === false;        // this make of card has no Ling engine yet (Intel until SYCL exists): the download would be for nothing
     const isGgufSelected = selectedFamily?.family === HY4_FAMILY && selectedSize?.format === 'gguf';        // AngelSlim's Hy4-Flash GGUF build (NVIDIA): its own Context-memory choice (INT8 or FP16)
     const installed = native?.installed?.models.find(m => m.model === selectedSize?.id), listPending = installedListPending(native);
@@ -344,6 +345,7 @@ export function NativeModels({ onOtherModels, onReady, onImport, onConnectEngine
       {tr(selectedSize?.images || noReader ? <><div className="native-image-reading"><label title={noReader ? tr("Needs an engine update") : undefined}><input type="checkbox" checked={!noReader && vision !== 'no'} disabled={noReader || !!active} onChange={e => pickVision(e.target.checked ? 'yes' : 'no')}/><span><strong>{tr("Read pictures")}</strong></span></label>{tr(expert && (!isHy4Selected || isNemoSelected) && vision !== 'no' ? <Select ariaLabel={tr("Image encoder device")} value={vision === 'yes' ? 'yes' : vision} options={[{ value: 'yes', label: 'Automatic' }, { value: 'gpu', label: 'GPU' }, { value: 'cpu', label: 'CPU' }]} onChange={pickVision}/> : null)}{tr(expert && isGlimmerSelected && vision !== 'no' ? <Select ariaLabel={tr("Image encoder device")} value={vision === 'yes' ? 'yes' : vision} options={[{ value: 'yes', label: 'Automatic' }, { value: 'gpu', label: 'GPU' }, { value: 'cpu', label: 'CPU' }]} onChange={pickVision}/> : null)}</div>{tr(nemoNotOffered ? <p className="small muted native-vision-note" role="status">{tr(nemoNotOffered)}</p> : null)}{tr(glimmerNotOffered ? <p className="small muted native-vision-note" role="status">{tr(glimmerNotOffered)}</p> : null)}{tr(nemoPictures ? <p className="small muted native-vision-note" role="status">{tr(vision === 'yes' && selectedSize?.nemochonk?.vision_words ? selectedSize.nemochonk.vision_words : nemochonkPicturesNote(nemoPictures))}</p> : null)}{tr(vision !== 'no' && !noReader && !active && loadedSelected?.picturesNote ? <p className="small muted native-vision-note" role="status">{tr(loadedSelected.picturesNote)}</p> : null)}</> : null)}
      </> : null)}
      {tr(flintNotOffered ? <p className="small muted native-vision-note" role="status">{tr(flintNotOffered)}</p> : null)}
+     {tr(flintPreview ? <p className="small muted native-vision-note" role="status">{tr(flintPreview)}</p> : null)}
      <EngineWarning native={native} family={selectedFamily?.family} onSetup={() => go('setup')}/>
      <EngineUpdateCard native={native} busy={!!active}/>
      {installed?.update && !selectedSize?.custom ? <V3UpdateCard model={selectedSize!.id} update={installed.update} hint={q4?.update_hint} busy={!!active || pending} job={native?.jobs.filter(j => j.kind === 'update-model' && j.model === selectedSize!.id).at(-1)} onStart={async () => { await perform(async () => { const result = await nativeAction<NativeJob>('operations', { kind: 'update-model', args: { model: selectedSize!.id } }); setJobId(result.id); }); }}/> : null}

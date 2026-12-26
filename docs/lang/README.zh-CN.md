@@ -49,7 +49,7 @@
 | --- | --- |
 | **Unsloth** | UD-IQ1\_M, UD-IQ2\_XXS, UD-Q2\_K\_XL, UD-IQ3\_XXS, UD-Q3\_K\_XL, UD-Q4\_K\_XL, UD-Q5\_K\_XL, UD-Q6\_K\_XL, Q8\_0, BF16 |
 
-Recursive Flint / Flint v1.1 是 39.8 B 参数的混合专家模型（约 2.5 B 激活参数，Apache-2.0）。在 NVIDIA CUDA 显卡（Windows 和 Linux）上直接从 GGUF 运行：权重从文件流式读取，显卡保存对话缓存和工作缓冲，缓存可溢出到内存。仅支持文本、一次处理一个请求、上下文 4K 到 64K；本版本没有草稿层。
+Recursive Flint / Flint v1.1 是 39.8 B 参数的混合专家模型（约 2.5 B 激活参数，Apache-2.0）。在 NVIDIA CUDA（Windows/Linux，已验证）、AMD ROCm/HIP（Windows/Linux）、Intel Arc SYCL（Windows/Linux）和 Apple Metal（macOS arm64）显卡上直接从 GGUF 运行（AMD、Intel 和 Apple 通道已实现但本构建尚未在硬件上测试）：权重从文件流式读取，显卡保存对话缓存和工作缓冲，缓存可溢出到内存。仅支持文本、一次处理一个请求、上下文 4K 到 64K；本版本没有草稿层。
 
 [Model card](https://huggingface.co/RecursiveSI/flint-v1.1) · [Unsloth GGUF](https://huggingface.co/unsloth/flint-v1.1-GGUF) · [Engine guide](../FLINT.md)
 

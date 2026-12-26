@@ -1,6 +1,7 @@
 /**
  * Recursive Flint / Flint v1.1 (`strata-flint`, shape `flint`, arch `flint`):
- * Unsloth UD / Q8_0 / BF16 GGUF packs streamed from the GGUF by the CUDA lane,
+ * Unsloth UD / Q8_0 / BF16 GGUF packs streamed from the GGUF by the selected GPU lane
+ * (CUDA, AMD HIP, Intel SYCL or Apple Metal; CUDA validated, the others untested previews),
  * one KV cache of the chosen context, text only, one request at a time.
  */
 export const FLINT_ARCH = 'flint';

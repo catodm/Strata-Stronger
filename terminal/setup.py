@@ -10696,7 +10696,7 @@ def shape_engine_cuda_defs(gpu: dict, toolkit, yes: bool) -> list:
                                *toolkit_root_defs(nvcc)])
 
 
-def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool = False) -> Path | None:
+def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool = False, backend: str | None = None) -> Path | None:
     """Compile a shape engine (`hy4` -> `strata-hy4`, `inkling2` -> `strata-inkling`) locally from `engine/` when `--build` is passed (#6588).
     Returns the installed engine directory containing the built executable + `BUILD.json`, or None if unsupported."""
     from strata_control import shape_engine
@@ -10721,12 +10721,21 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     if ninja:
         cfg_cmd += ["-G", "Ninja"]
     if shape == shape_engine.FLINT_SHAPE:
-        if hip:
-            fail("Recursive Flint has no AMD (HIP) engine in this release", "use an NVIDIA CUDA PC")
+        fb = backend or ("hip" if hip else "metal" if sys.platform == "darwin" else "cuda")
         cfg_cmd = [cmake, "-S", str(flint_src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", "-DSTRATA_BUILD_FLINT_TESTS=OFF"]
         if ninja:
             cfg_cmd += ["-G", "Ninja"]
-        cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+        if fb == "cuda":
+            cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+        elif fb == "hip":
+            hip_arch = str(gpu.get("arch") or "").strip()
+            cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
+            if hip_arch.startswith("gfx"):
+                cfg_cmd += [f"-DCMAKE_HIP_ARCHITECTURES={hip_arch}"]
+        elif fb == "sycl":
+            cfg_cmd += ["-DCMAKE_C_COMPILER=icx", "-DCMAKE_CXX_COMPILER=" + ("icx" if WIN else "icpx"), "-DSTRATA_ENABLE_SYCL=ON"]
+        else:
+            cfg_cmd += ["-DSTRATA_ENABLE_METAL=ON"]
         target = "strata-flint"
     elif shape == shape_engine.HY4_SHAPE:
         cfg_cmd += ["-DSTRATA_BUILD_HY4=ON", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
@@ -10765,7 +10774,8 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     shutil.copy2(built, dst)
     if not WIN:
         dst.chmod(dst.stat().st_mode | 0o755)
-    meta = {"version": "local", "backend": "hip" if hip else ("metal" if sys.platform == "darwin" else "cuda"),
+    meta_backend = ("hip" if hip else ("metal" if sys.platform == "darwin" else "cuda")) if shape != shape_engine.FLINT_SHAPE else (backend or ("hip" if hip else "metal" if sys.platform == "darwin" else "cuda"))
+    meta = {"version": "local", "backend": meta_backend,
             "source": "local", "shape": shape, "entrypoint": exe_name}
     (out_dir / "BUILD.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     ok(f"built {target} locally: {dst}")
@@ -10778,9 +10788,18 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
                 sys.path.insert(0, _tools)
             import package_engine as _pe
             _plat = __import__("strata_control.components", fromlist=["host_platform"]).host_platform()
-            _archs = tuple(f"sm_{a}" for a in local_build_archs(gpu.get("archs", [gpu.get("arch", "86")]), gpus()))
+            _fb = meta_backend
+            if _fb == "cuda":
+                _archs = tuple(f"sm_{a}" for a in local_build_archs(gpu.get("archs", [gpu.get("arch", "86")]), gpus()))
+            elif _fb == "hip":
+                _gfx = str(gpu.get("arch") or "").strip()
+                _archs = (_gfx,) if _gfx.startswith("gfx") else ("gfx1100", "gfx1201")
+            elif _fb == "sycl":
+                _archs = ("intel-arc",)
+            else:
+                _archs = ("apple-gpu",)
             _out = shape_engine.engine_dir(shape_engine.root(shape))
-            _pkg = _pe.build(out_dir, "cuda", "0.1.92", _plat, _out, entry=exe_name, archs=_archs,
+            _pkg = _pe.build(out_dir, _fb, "0.1.92", _plat, _out, entry=exe_name, archs=_archs,
                              build_id="local-flint-0.1.92", shape=shape, check_reader=False)
             ok(f"installed as {shape_engine.component_id(shape)} component: {_pkg}")
         except Exception as _exc:                          # noqa: BLE001 - the local build itself still works
@@ -10796,7 +10815,8 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     if getattr(a, "build", False) and not CONTROL:
         from strata_control import shape_engine
         if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, shape_engine.FLINT_SHAPE):
-            eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False))
+            fb = "hip" if hip else "metal" if sys.platform == "darwin" else "sycl" if getattr(a, "backend", None) == "sycl" else "cuda"
+            eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False), backend=fb)
             if eng is not None:
                 exe_path = eng / shape_engine.exe_name(shape)
                 SHAPE_ENGINE["local_exe"] = str(exe_path)
@@ -16757,7 +16777,9 @@ def install_flint(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     say(f"  Its license: {fdef['license']}")
     backend = flint_family.backend_of(hip=bool(hip), darwin=sys.platform == "darwin", sycl=getattr(a, "backend", None) == "sycl")
     if not flint_family.backend_shipped(backend):
-        fail(flint_family.not_shipped_words(backend), "choose another model or an NVIDIA CUDA PC")
+        fail(flint_family.not_shipped_words(backend), "choose another model or a supported graphics card")
+    if flint_family.preview_words(backend):
+        warn(flint_family.preview_words(backend))
     g = gpu or {}
     is_uma = bool(g.get("uma") or g.get("unified_gb"))
     vram_gb = float(g.get("unified_gb") or g.get("vram_gb") or 0.0)
@@ -16887,7 +16909,7 @@ def install_flint(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
 
 
 def mac_flint_setup(a) -> int:
-    """Recursive Flint / Flint v1.1 on a Mac: no Metal engine yet, so install_flint refuses with the plain sentence."""
+    """Recursive Flint / Flint v1.1 on a Mac (Apple Silicon, Metal): unified memory pool, strata-flint Metal component (untested preview)."""
     from strata_control import mac_fit as MF
     say("Strata - Recursive Flint / Flint v1.1 on a Mac (Apple Silicon)")
     step(1, "checking your Mac")
@@ -16899,7 +16921,7 @@ def mac_flint_setup(a) -> int:
 
 
 def flint_intel_setup(a, intel) -> int:
-    """Recursive Flint / Flint v1.1 on an Intel Arc card: no SYCL engine shipped, so install_flint refuses with the plain sentence."""
+    """Recursive Flint / Flint v1.1 on an Intel Arc card (SYCL engine strata-flint; untested preview)."""
     say("Strata: Recursive Flint v1.1 on an Intel Arc card (SYCL engine strata-flint)")
     step(1, "checking this computer")
     if not intel:

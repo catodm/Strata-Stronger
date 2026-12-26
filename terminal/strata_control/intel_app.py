@@ -29,7 +29,7 @@ def families() -> tuple:
 def can_set_up(family: str, family_def: dict | None = None) -> bool:
     """An Arc run config can be written for this family: one of families(), a native .strata/GGUF family (Hy4-Flash, Inkling-2-Mini, Qwen4-35B-A3B, Muse-Glimmer), or a model of the signed feed."""
     fd = family_def or {}
-    return family in families() or family in ("hy4-flash", "inkling-2-mini", "qwen4-35b-a3b", "glimmer") or bool(fd.get("feed") or fd.get("hy4") or fd.get("inkling") or fd.get("qwen4") or fd.get("glimmer"))
+    return family in families() or family in ("hy4-flash", "inkling-2-mini", "qwen4-35b-a3b", "glimmer", "flint") or bool(fd.get("feed") or fd.get("hy4") or fd.get("inkling") or fd.get("qwen4") or fd.get("glimmer") or fd.get("flint"))
 
 
 def model_files_in(folder, family: str, family_def: dict | None = None) -> list:
@@ -52,7 +52,8 @@ def can_download(family: str, model: str | None = None, family_def: dict | None 
         kind = ("ling32" if family == "ling-3.2-air" or fd.get("ling32") else "inkling" if family == "inkling-2-mini" or fd.get("inkling")
                 else "hy4" if family == "hy4-flash" or fd.get("hy4") else "qwen4" if family == "qwen4-35b-a3b" or fd.get("qwen4")
                 else "nemochonk" if family == "nemochonk" or fd.get("nemochonk")
-                else "glimmer" if family == "glimmer" or fd.get("glimmer") else "qwen")
+                else "glimmer" if family == "glimmer" or fd.get("glimmer")
+                else "flint" if family == "flint" or fd.get("flint") else "qwen")
         if kind != "qwen":
             return route_here(kind, platform)
         if fd.get("feed"):
@@ -73,6 +74,7 @@ INKLING_SYCL_WINDOWS_SHIPPED = True
 QWEN_SYCL_WINDOWS_SHIPPED = True
 HY4_SYCL_WINDOWS_SHIPPED = False
 QWEN4_SYCL_WINDOWS_SHIPPED = True
+FLINT_SYCL_WINDOWS_SHIPPED = True
 #: The Qwen packs that ship on Windows Intel, each with its drafting (QFN-B70's gates on the B70 with the shipping package, coordinator decision 2026-12-03): Coder IQ1_M is bit-identical to the first Windows build on
 #: 7 of 7 prompts with --spec 2 and with spec off, so it runs with --spec 2 and the suffix drafter on (True; 64 tok/s decode).  IQ2_XS and IQ3_S are deterministic (45-51 and 39-45 tok/s) but --spec 2 with the drafter
 #: is not bit-equal to plain decode on them (near-tie flips from token 56 to 185), so they run plain: False = `--spec 2 --suffix-draft 0` (the engine refuses a native pack without a spec window, T >= 2; with the suffix drafter
@@ -174,6 +176,11 @@ def route_here(kind: str, platform: str | None = None, model: str | None = None,
     if kind == "glimmer":
         from strata_control import glimmer_family
         return glimmer_family.backend_shipped("sycl")
+    if kind == "flint":
+        from strata_control import flint_family
+        if not flint_family.backend_shipped("sycl"):
+            return False
+        return True if plat.startswith("linux") else bool(FLINT_SYCL_WINDOWS_SHIPPED) if plat.startswith("win") else False
     if plat.startswith("linux"):
         return True
     if not plat.startswith("win"):
@@ -198,13 +205,13 @@ def cards_supported_here(platform: str | None = None) -> bool:
     plat = platform or sys.platform
     if plat.startswith("linux"):
         return True
-    return any(route_here(k, plat) for k in ("ling32", "inkling", "hy4", "qwen", "glimmer"))
+    return any(route_here(k, plat) for k in ("ling32", "inkling", "hy4", "qwen", "glimmer", "flint"))
 
 
 def family_kind(md: dict | None) -> str:
     """The route kind of a model-table entry (strata_mcp): "ling32", "inkling", "hy4", "qwen4", "nemochonk", "glimmer" or "qwen" (every other family)."""
     md = md or {}
-    return "ling32" if md.get("ling32") else "inkling" if md.get("inkling") else "hy4" if md.get("hy4") else "qwen4" if md.get("qwen4") else "nemochonk" if md.get("nemochonk") else "glimmer" if md.get("glimmer") else "qwen"
+    return "ling32" if md.get("ling32") else "inkling" if md.get("inkling") else "hy4" if md.get("hy4") else "qwen4" if md.get("qwen4") else "nemochonk" if md.get("nemochonk") else "glimmer" if md.get("glimmer") else "flint" if md.get("flint") else "qwen"
 
 
 def windows_arc_cards(adapters=None) -> list[dict]:

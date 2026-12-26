@@ -52,7 +52,7 @@ class CardList(unittest.TestCase):
     def test_only_linux_and_windows_with_ling_and_only_when_the_engine_is_the_intel_one(self):
         self.assertEqual([c["name"] for c in self.add([], [], platform="win32")], ["Intel Arc A750"])      # Windows: the Ling Intel engine ships (ling32_family.SYCL_ENGINE_SHIPPED)
         from strata_control import ling32_family
-        with mock.patch.object(ling32_family, "SYCL_ENGINE_SHIPPED", False), mock.patch.object(intel_app, "INKLING_SYCL_WINDOWS_SHIPPED", False), mock.patch.object(intel_app, "QWEN_SYCL_WINDOWS_SHIPPED", False):
+        with mock.patch.object(ling32_family, "SYCL_ENGINE_SHIPPED", False), mock.patch.object(intel_app, "INKLING_SYCL_WINDOWS_SHIPPED", False), mock.patch.object(intel_app, "QWEN_SYCL_WINDOWS_SHIPPED", False), mock.patch.object(intel_app, "FLINT_SYCL_WINDOWS_SHIPPED", False):
             self.assertEqual(self.add([], [], platform="win32"), [])       # every Windows switch off: no Windows Intel engine
         self.assertEqual(self.add([], [], platform="darwin"), [])
         self.assertEqual(self.add([], [], intel=False), [])                # the engine Control would pick is not SYCL (STRATA_ENGINE_BACKEND, a saved choice)

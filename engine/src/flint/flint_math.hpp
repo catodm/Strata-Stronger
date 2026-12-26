@@ -2,30 +2,81 @@
 //
 // Everything the reference lane computes between "load a row" and "write a logit" lives here, so
 // the unit tests can check each piece on its own with hand-computed values. The scalar and
-// vector functions are compiled for the device as well when the file is built as CUDA, so the GPU
-// kernels and the CPU reference share one definition of the math.
+// vector functions are compiled for the device as well when the file is built for CUDA, HIP or
+// SYCL, so the GPU kernels and the CPU reference share one definition of the math.
 
 #pragma once
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 #include <vector>
 
-#if defined(__CUDACC__)
+#if defined(FLINT_SYCL)
+#include <sycl/sycl.hpp>
+#endif
+
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #define FLINT_HD __host__ __device__
 #else
 #define FLINT_HD
+#endif
+
+// Accumulation type: the CPU reference and CUDA/HIP lanes use double for closer parity with the
+// reference; SYCL device code uses float so it also builds on Intel GPUs without FP64 hardware.
+#if defined(FLINT_SYCL) && defined(__SYCL_DEVICE_ONLY__)
+using flint_acc = float;
+#else
+using flint_acc = double;
+#endif
+
+// Math and byte helpers used by both host code and device kernels. SYCL device code calls the
+// sycl:: overloads; CUDA/HIP and host builds use the C library functions. Plain `memcpy` is not a
+// device function in SYCL, while clang's builtin is.
+#if defined(FLINT_SYCL) && defined(__SYCL_DEVICE_ONLY__)
+#define FLINT_SQRTF(x) sycl::sqrt(x)
+#define FLINT_EXPF(x) sycl::exp(x)
+#define FLINT_TANHF(x) sycl::tanh(x)
+#define FLINT_POWF(x, y) sycl::pow((x), (y))
+#define FLINT_COSF(x) sycl::cos(x)
+#define FLINT_SINF(x) sycl::sin(x)
+#define FLINT_FMAXF(x, y) sycl::fmax((x), (y))
+#define FLINT_EXP(x) sycl::exp(x)
+#define FLINT_INF (__builtin_inff())
+#define FLINT_MEMCPY __builtin_memcpy
+#elif defined(FLINT_SYCL)
+#define FLINT_SQRTF(x) ::sqrtf(x)
+#define FLINT_EXPF(x) ::expf(x)
+#define FLINT_TANHF(x) ::tanhf(x)
+#define FLINT_POWF(x, y) ::powf((x), (y))
+#define FLINT_COSF(x) ::cosf(x)
+#define FLINT_SINF(x) ::sinf(x)
+#define FLINT_FMAXF(x, y) ::fmaxf((x), (y))
+#define FLINT_EXP(x) ::exp(x)
+#define FLINT_INF INFINITY
+#define FLINT_MEMCPY ::memcpy
+#else
+#define FLINT_SQRTF(x) ::sqrtf(x)
+#define FLINT_EXPF(x) ::expf(x)
+#define FLINT_TANHF(x) ::tanhf(x)
+#define FLINT_POWF(x, y) ::powf((x), (y))
+#define FLINT_COSF(x) ::cosf(x)
+#define FLINT_SINF(x) ::sinf(x)
+#define FLINT_FMAXF(x, y) ::fmaxf((x), (y))
+#define FLINT_EXP(x) ::exp(x)
+#define FLINT_INF INFINITY
+#define FLINT_MEMCPY ::memcpy
 #endif
 
 namespace flint {
 
 // RMSNorm scale: 1 / sqrt(mean(x^2) + eps). Plain RMS, no 1+w.
 FLINT_HD inline float rms_scale(const float* x, uint32_t n, float eps) {
-    double ss = 0.0;
-    for (uint32_t i = 0; i < n; ++i) ss += static_cast<double>(x[i]) * x[i];
-    return 1.0f / ::sqrtf(static_cast<float>(ss / n) + eps);
+    flint_acc ss = 0;
+    for (uint32_t i = 0; i < n; ++i) ss += static_cast<flint_acc>(x[i]) * x[i];
+    return 1.0f / FLINT_SQRTF(static_cast<float>(ss / n) + eps);
 }
 
 // out[i] = x[i] * rms_scale(x) * w[i]. `out` may alias `x`.
@@ -34,18 +85,18 @@ FLINT_HD inline void rmsnorm(const float* x, const float* w, float* out, uint32_
     for (uint32_t i = 0; i < n; ++i) out[i] = x[i] * s * w[i];
 }
 
-FLINT_HD inline float silu(float z) { return z / (1.0f + ::expf(-z)); }
-FLINT_HD inline float sigmoid(float z) { return 1.0f / (1.0f + ::expf(-z)); }
+FLINT_HD inline float silu(float z) { return z / (1.0f + FLINT_EXPF(-z)); }
+FLINT_HD inline float sigmoid(float z) { return 1.0f / (1.0f + FLINT_EXPF(-z)); }
 
 // RoPE on one head vector of `head_dim` values (head_dim must be even).
 // interleaved = false: pairs (i, i + head_dim/2)   interleaved = true: pairs (2i, 2i+1)
 FLINT_HD inline void rope_rotate(float* v, uint32_t head_dim, float pos, float theta, bool interleaved) {
     const uint32_t half = head_dim / 2;
     for (uint32_t i = 0; i < half; ++i) {
-        const float inv = 1.0f / ::powf(theta, (2.0f * i) / static_cast<float>(head_dim));
+        const float inv = 1.0f / FLINT_POWF(theta, (2.0f * i) / static_cast<float>(head_dim));
         const float ang = pos * inv;
-        const float c = ::cosf(ang);
-        const float s = ::sinf(ang);
+        const float c = FLINT_COSF(ang);
+        const float s = FLINT_SINF(ang);
         const uint32_t a = interleaved ? 2 * i : i;
         const uint32_t b = interleaved ? 2 * i + 1 : i + half;
         const float x0 = v[a];
@@ -58,23 +109,23 @@ FLINT_HD inline void rope_rotate(float* v, uint32_t head_dim, float pos, float t
 // Softmax over `n` scores plus one extra sink logit that has no value vector.
 // Rewrites `scores` as probabilities and returns their sum, which is 1 - p(sink).
 // `sink_logit` may be -infinity when the model has no sinks.
-FLINT_HD inline double softmax_with_sink(float* scores, uint32_t n, float sink_logit) {
+FLINT_HD inline flint_acc softmax_with_sink(float* scores, uint32_t n, float sink_logit) {
     // Written with explicit infinity comparisons so the same line compiles on the host and on the
     // device: a NaN `top` fails both comparisons and is treated as "nothing to normalize".
-    const float inf = INFINITY;
+    const float inf = FLINT_INF;
     float top = sink_logit;
-    for (uint32_t i = 0; i < n; ++i) top = ::fmaxf(top, scores[i]);
-    if (!(top < inf && top > -inf)) return 0.0;
+    for (uint32_t i = 0; i < n; ++i) top = FLINT_FMAXF(top, scores[i]);
+    if (!(top < inf && top > -inf)) return 0;
     const bool has_sink = sink_logit < inf && sink_logit > -inf;
-    const double sink_exp = has_sink ? ::exp(static_cast<double>(sink_logit - top)) : 0.0;
-    double denom = sink_exp;
+    const flint_acc sink_exp = has_sink ? FLINT_EXP(static_cast<flint_acc>(sink_logit - top)) : 0;
+    flint_acc denom = sink_exp;
     for (uint32_t i = 0; i < n; ++i) {
-        scores[i] = static_cast<float>(::exp(static_cast<double>(scores[i] - top)));
+        scores[i] = static_cast<float>(FLINT_EXP(static_cast<flint_acc>(scores[i] - top)));
         denom += scores[i];
     }
-    if (denom <= 0.0) return 0.0;
+    if (denom <= 0) return 0;
     for (uint32_t i = 0; i < n; ++i) scores[i] = static_cast<float>(scores[i] / denom);
-    return has_sink ? 1.0 - sink_exp / denom : 1.0;
+    return has_sink ? static_cast<flint_acc>(1) - sink_exp / denom : static_cast<flint_acc>(1);
 }
 
 struct RouteWeight {
@@ -82,6 +133,7 @@ struct RouteWeight {
     float weight = 0.0f;
 };
 
+#if !defined(FLINT_SYCL) || !defined(__SYCL_DEVICE_ONLY__)
 // Flint's router: sigmoid of the router logits, the top `k` of them, optionally renormalized over
 // the selected experts, then multiplied by `scale`. Ties break towards the lower expert index.
 // Host only: it allocates.
@@ -103,5 +155,6 @@ inline std::vector<RouteWeight> route_top_k(const float* router_logits, uint32_t
     }
     return out;
 }
+#endif
 
 }  // namespace flint

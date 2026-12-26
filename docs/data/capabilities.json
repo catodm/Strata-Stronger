@@ -159,7 +159,7 @@
    "cells": {
     "nvidia_win": {
      "supported": "yes",
-     "hardware": "CUDA only; RTX 3080 (sm_86) validated",
+     "hardware": "CUDA; RTX 3080 (sm_86) validated",
      "limits": "Text only; one request at a time; 4K-64K context; no draft layer. GTX 10-series and older are not listed.",
      "measured": "[FLINT.md](FLINT.md)"
     },
@@ -176,33 +176,33 @@
      "measured": ""
     },
     "amd_win": {
-     "supported": "no",
+     "supported": "untested",
      "hardware": "",
-     "limits": "No HIP engine in this release.",
+     "limits": "HIP engine implemented; package present but not tested on AMD hardware.",
      "measured": ""
     },
     "amd_linux": {
-     "supported": "no",
+     "supported": "untested",
      "hardware": "",
-     "limits": "No HIP engine in this release.",
+     "limits": "HIP engine implemented; package present but not tested on AMD hardware.",
      "measured": ""
     },
     "intel_linux": {
-     "supported": "no",
+     "supported": "untested",
      "hardware": "",
-     "limits": "No SYCL engine in this release.",
+     "limits": "SYCL engine implemented; package present but not tested on Intel Arc hardware.",
      "measured": ""
     },
     "intel_win": {
-     "supported": "no",
+     "supported": "untested",
      "hardware": "",
-     "limits": "No SYCL engine in this release.",
+     "limits": "SYCL engine implemented; package present but not tested on Intel Arc hardware.",
      "measured": ""
     },
     "mac": {
-     "supported": "no",
+     "supported": "untested",
      "hardware": "",
-     "limits": "No Metal engine in this release.",
+     "limits": "Metal engine implemented; package present but not tested on Apple Silicon.",
      "measured": ""
     }
    }

@@ -1,8 +1,14 @@
 # engine/src/flint/CMakeLists.txt - strata-flint: Recursive Flint / Flint v1.1 engine.
 #
 # Standalone or as a subdirectory of engine/CMakeLists.txt (-DSTRATA_BUILD_FLINT=ON).
-# The CPU reference lane and the host-emulation GPU lane are always built; they need no GPU toolkit.
-# With STRATA_ENABLE_CUDA the GPU lane compiles as CUDA. Nothing here links ggml or llama.cpp.
+# The CPU reference lane is always built and needs no GPU toolkit. One GPU lane may be selected:
+#   -DSTRATA_ENABLE_CUDA=ON  NVIDIA CUDA        (Windows / Linux x86_64, Linux aarch64)
+#   -DSTRATA_ENABLE_HIP=ON   AMD ROCm / HIP     (Windows / Linux x86_64)
+#   -DSTRATA_ENABLE_SYCL=ON  Intel oneAPI SYCL  (Windows / Linux x86_64)
+#   -DSTRATA_ENABLE_METAL=ON Apple Metal        (macOS arm64)
+# With no GPU lane selected the same code runs in host emulation mode (used by the tests).
+# The HIP, SYCL and Metal lanes are written from scratch and are not hardware-validated in this build.
+# Nothing here links ggml or llama.cpp.
 
 cmake_minimum_required(VERSION 3.24)
 
@@ -35,13 +41,26 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   endif()
 endif()
 
-option(STRATA_ENABLE_CUDA "Build the strata-flint CUDA lane (needs the CUDA toolkit)" OFF)
+option(STRATA_ENABLE_CUDA "Build the strata-flint NVIDIA CUDA lane (needs the CUDA toolkit)" OFF)
+option(STRATA_ENABLE_HIP "Build the strata-flint AMD ROCm/HIP lane (needs the ROCm toolkit)" OFF)
+option(STRATA_ENABLE_SYCL "Build the strata-flint Intel oneAPI SYCL lane (needs DPC++ / icpx)" OFF)
+option(STRATA_ENABLE_METAL "Build the strata-flint Apple Metal lane (macOS arm64)" OFF)
+set(STRATA_SYCL_AOT "spir64,bmg-g31,bmg-g21" CACHE STRING "SYCL AOT targets (e.g. spir64,bmg-g31,bmg-g21 or empty for SPIR-V JIT)")
+
+set(_flint_backends 0)
+foreach(_flint_opt STRATA_ENABLE_CUDA STRATA_ENABLE_HIP STRATA_ENABLE_SYCL STRATA_ENABLE_METAL)
+  if(${_flint_opt})
+    math(EXPR _flint_backends "${_flint_backends} + 1")
+  endif()
+endforeach()
+if(_flint_backends GREATER 1)
+  message(FATAL_ERROR "strata-flint: enable only one of STRATA_ENABLE_CUDA, STRATA_ENABLE_HIP, STRATA_ENABLE_SYCL, STRATA_ENABLE_METAL")
+endif()
+
 if(STRATA_ENABLE_CUDA)
   # Find the toolkit before enabling the language: with the Visual Studio generator, enabling CUDA
   # before the nvcc path is known can fail inside MSBuild with "The CUDA Toolkit directory '' does
-  # not exist" when the CUDA build customizations are installed but the toolkit path is not on the
-  # environment. find_package gives us CUDAToolkit_NVCC_EXECUTABLE, which CMake then uses as the
-  # compiler.
+  # not exist". find_package gives us CUDAToolkit_NVCC_EXECUTABLE, which CMake then uses.
   find_package(CUDAToolkit REQUIRED)
   if(NOT CMAKE_CUDA_COMPILER AND CUDAToolkit_NVCC_EXECUTABLE)
     set(CMAKE_CUDA_COMPILER "${CUDAToolkit_NVCC_EXECUTABLE}")
@@ -52,46 +71,131 @@ if(STRATA_ENABLE_CUDA)
     set(CMAKE_CUDA_ARCHITECTURES "86" CACHE STRING "CUDA architectures for the flint GPU lane" FORCE)
   endif()
   enable_language(CUDA)
+  set(CMAKE_CUDA_STANDARD 20)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+elseif(STRATA_ENABLE_HIP)
+  if(NOT DEFINED CMAKE_HIP_ARCHITECTURES OR CMAKE_HIP_ARCHITECTURES STREQUAL "")
+    set(CMAKE_HIP_ARCHITECTURES "gfx1030;gfx1031;gfx1032;gfx1100;gfx1101;gfx1102;gfx1150;gfx1151;gfx1200;gfx1201" CACHE STRING "AMD HIP architectures for the flint GPU lane" FORCE)
+  endif()
+  enable_language(HIP)
+  set(CMAKE_HIP_STANDARD 20)
+  set(CMAKE_HIP_STANDARD_REQUIRED ON)
+  find_package(hip CONFIG REQUIRED)
+elseif(STRATA_ENABLE_SYCL)
+  find_package(Threads REQUIRED)
+  set(CMAKE_LINK_DEPENDS_USE_LINKER OFF)
+  set(FLINT_SYCL_COMPILE -fsycl -fsycl-device-code-split=per_kernel)
+  set(FLINT_SYCL_LINK -fsycl -fsycl-device-code-split=per_kernel)
+  set(_flint_aot "${STRATA_SYCL_AOT}")
+  set(_flint_with_spir64 OFF)
+  if(_flint_aot MATCHES "(^|,)spir64(,|$)")
+    set(_flint_with_spir64 ON)
+    string(REGEX REPLACE "(^|,)spir64" "" _flint_aot "${_flint_aot}")
+    string(REGEX REPLACE "^,|,+$" "" _flint_aot "${_flint_aot}")
+  endif()
+  if(_flint_aot)
+    if(_flint_with_spir64)
+      list(APPEND FLINT_SYCL_COMPILE -fsycl-targets=spir64_gen,spir64)
+      list(APPEND FLINT_SYCL_LINK -fsycl-targets=spir64_gen,spir64
+        -Xsycl-target-backend=spir64_gen "-device ${_flint_aot} -options -cl-fp32-correctly-rounded-divide-sqrt"
+        -Xsycl-target-backend=spir64 "-cl-fp32-correctly-rounded-divide-sqrt -ze-opt-greater-than-4GB-buffer-required")
+    else()
+      list(APPEND FLINT_SYCL_COMPILE -fsycl-targets=spir64_gen)
+      list(APPEND FLINT_SYCL_LINK -fsycl-targets=spir64_gen
+        -Xsycl-target-backend=spir64_gen "-device ${_flint_aot} -options -cl-fp32-correctly-rounded-divide-sqrt")
+    endif()
+  else()
+    list(APPEND FLINT_SYCL_LINK -Xsycl-target-backend=spir64
+      "-cl-fp32-correctly-rounded-divide-sqrt -ze-opt-greater-than-4GB-buffer-required")
+  endif()
+  if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(FLINT_SYCL_FP /fp:precise)
+  else()
+    set(FLINT_SYCL_FP -fp-model=precise)
+  endif()
+elseif(STRATA_ENABLE_METAL)
+  if(NOT APPLE)
+    message(FATAL_ERROR "strata-flint: STRATA_ENABLE_METAL is only available on macOS")
+  endif()
+  if(_flint_standalone)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS deployment target for Apple Silicon Metal")
+  endif()
+  enable_language(OBJCXX)
+  set(CMAKE_OBJCXX_STANDARD 20)
+  set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+  # Embed the Metal kernel source so the executable needs no external .metal file at start-up.
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/metal/flint_kernels.metal" FLINT_METAL_KERNEL_SOURCE)
+  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/metal/flint_kernels_embedded.h.in"
+                 "${CMAKE_CURRENT_BINARY_DIR}/flint_kernels_embedded.h" @ONLY)
 endif()
 
-set(FLINT_SOURCES
-  flint_main.cpp
-  flint_ref.cpp
-  flint_gpu_engine.cpp)
+if(STRATA_ENABLE_METAL)
+  set(FLINT_SOURCES flint_main.cpp flint_ref.cpp flint_metal_engine.mm)
+else()
+  set(FLINT_SOURCES flint_main.cpp flint_ref.cpp flint_gpu_engine.cpp)
+endif()
+
+function(flint_configure_target target)
+  target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+  target_compile_features(${target} PRIVATE cxx_std_20)
+  target_compile_definitions(${target} PRIVATE FLINT_VERSION="${FLINT_VERSION}")
+  if(STRATA_ENABLE_CUDA)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/flint_gpu_engine.cpp" PROPERTIES LANGUAGE CUDA)
+    set_target_properties(${target} PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    target_compile_definitions(${target} PRIVATE FLINT_CUDA)
+    target_link_libraries(${target} PRIVATE CUDA::cudart)
+  elseif(STRATA_ENABLE_HIP)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/flint_gpu_engine.cpp" PROPERTIES LANGUAGE HIP)
+    if(_flint_standalone)
+      set_target_properties(${target} PROPERTIES HIP_ARCHITECTURES "${CMAKE_HIP_ARCHITECTURES}")
+    endif()
+    target_compile_definitions(${target} PRIVATE FLINT_HIP)
+    target_link_libraries(${target} PRIVATE hip::host)
+  elseif(STRATA_ENABLE_SYCL)
+    target_compile_definitions(${target} PRIVATE FLINT_SYCL)
+    target_compile_options(${target} PRIVATE ${FLINT_SYCL_COMPILE} ${FLINT_SYCL_FP} -Wno-unused-parameter -Wno-unused-variable -Wno-deprecated-declarations -Wno-ignored-attributes)
+    target_link_options(${target} PRIVATE ${FLINT_SYCL_LINK})
+    target_link_libraries(${target} PRIVATE Threads::Threads)
+    if(WIN32)
+      get_filename_component(_flint_icx_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+      get_filename_component(_flint_icx_root "${_flint_icx_bin_dir}" DIRECTORY)
+      file(GLOB _flint_icx_rt_builtins "${_flint_icx_root}/lib/clang/*/lib/windows/clang_rt.builtins-x86_64.lib")
+      if(_flint_icx_rt_builtins)
+        list(GET _flint_icx_rt_builtins 0 _flint_icx_rt_builtins_lib)
+        target_link_libraries(${target} PRIVATE "${_flint_icx_rt_builtins_lib}")
+      endif()
+    endif()
+  elseif(STRATA_ENABLE_METAL)
+    target_compile_definitions(${target} PRIVATE FLINT_METAL)
+    target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>" -ffp-contract=off -O2)
+    target_link_libraries(${target} PRIVATE "-framework Metal" "-framework Foundation")
+  endif()
+endfunction()
 
 add_executable(strata-flint ${FLINT_SOURCES})
-target_include_directories(strata-flint PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_features(strata-flint PRIVATE cxx_std_20)
-target_compile_definitions(strata-flint PRIVATE FLINT_VERSION="${FLINT_VERSION}")
-
-if(STRATA_ENABLE_CUDA)
-  # The GPU lane launches kernels, so its translation unit is compiled as CUDA.
-  set_source_files_properties(flint_gpu_engine.cpp PROPERTIES LANGUAGE CUDA)
-  set_target_properties(strata-flint PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-  target_compile_definitions(strata-flint PRIVATE FLINT_CUDA)
-  target_link_libraries(strata-flint PRIVATE CUDA::cudart)
-endif()
-
+flint_configure_target(strata-flint)
 if(MSVC)
-  # Only for C++ sources: passed to nvcc, the /W4 /permissive- forms can be read as input files
-  # ("A single input file is required for a non-link phase when an outputfile is specified").
+  # Only for C++ sources: passed to nvcc, the /W4 /permissive- forms can be read as input files.
   target_compile_options(strata-flint PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive->")
 else()
   target_compile_options(strata-flint PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+if(STRATA_ENABLE_SYCL)
+  # The SYCL flags include warnings already handled by flint_configure_target; keep -Wall family but
+  # avoid failing on Intel header diagnostics.
+  target_compile_options(strata-flint PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-parameter>)
 endif()
 
 option(STRATA_BUILD_FLINT_TESTS "Build the strata-flint unit tests" OFF)
 if(STRATA_BUILD_FLINT_TESTS)
   enable_testing()
-  add_executable(flint_unit_tests tests/flint_unit_tests.cpp flint_ref.cpp flint_gpu_engine.cpp)
-  target_include_directories(flint_unit_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-  target_compile_features(flint_unit_tests PRIVATE cxx_std_20)
-  if(STRATA_ENABLE_CUDA)
-    set_source_files_properties(flint_gpu_engine.cpp PROPERTIES LANGUAGE CUDA)
-    set_target_properties(flint_unit_tests PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-    target_compile_definitions(flint_unit_tests PRIVATE FLINT_CUDA)
-    target_link_libraries(flint_unit_tests PRIVATE CUDA::cudart)
+  if(STRATA_ENABLE_METAL)
+    set(FLINT_TEST_SOURCES tests/flint_unit_tests.cpp flint_ref.cpp flint_metal_engine.mm)
+  else()
+    set(FLINT_TEST_SOURCES tests/flint_unit_tests.cpp flint_ref.cpp flint_gpu_engine.cpp)
   endif()
+  add_executable(flint_unit_tests ${FLINT_TEST_SOURCES})
+  flint_configure_target(flint_unit_tests)
   if(MSVC)
     target_compile_options(flint_unit_tests PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive->")
   else()

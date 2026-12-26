@@ -672,6 +672,8 @@ def check_flint(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | Non
         backend = {"amd": "hip", "intel": "sycl", "apple": "metal"}.get(str(vendor or "").lower(), "cuda")
         if not flint_family.backend_shipped(backend):
             out.append(Notice("warn", flint_family.not_shipped_words(backend), "It will not start on this computer in this release."))
+        elif flint_family.preview_words(backend):
+            out.append(Notice("warn", flint_family.preview_words(backend), "It is included for testing; expect rough edges and report them."))
         if s.vision in ("on", "gpu", "cpu", "yes"):
             out.append(Notice("warn", "Recursive Flint v1.1 is a text-only model and cannot read pictures.", "It answers text only."))
         build = flint_family.resolve_build(s.model) or flint_family.DEFAULT_BUILD

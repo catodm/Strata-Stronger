@@ -56,7 +56,7 @@ Runs directly from GGUF on **12 GiB+ graphics cards** across NVIDIA, AMD, Intel 
 | --- | --- |
 | **Unsloth** | UD-IQ1\_M (11.40 GB), UD-IQ2\_XXS (11.90 GB), UD-Q2\_K\_XL (13.61 GB), UD-IQ3\_XXS (14.58 GB), UD-Q3\_K\_XL (18.54 GB), UD-Q4\_K\_XL (25.11 GB), UD-Q5\_K\_XL (29.97 GB), UD-Q6\_K\_XL (36.37 GB), Q8\_0 (42.35 GB), BF16 (79.62 GB, 3 shards) |
 
-39.8 B-parameter Mixture-of-Experts model (about 2.5 B active), Apache-2.0. Runs directly from GGUF on NVIDIA CUDA cards (Windows and Linux): the card holds the conversation cache and working buffers while the weights stream from the file, with RAM overflow for the cache. Text only, one request at a time, 4K to 64K context; no draft layer in this release.
+39.8 B-parameter Mixture-of-Experts model (about 2.5 B active), Apache-2.0. Runs directly from GGUF on NVIDIA CUDA (Windows/Linux, validated), AMD ROCm/HIP (Windows/Linux), Intel Arc SYCL (Windows/Linux) and Apple Metal (macOS arm64) cards; the AMD, Intel and Apple Silicon lanes are implemented but not hardware-tested in this build. The card holds the conversation cache and working buffers while the weights stream from the file, with RAM overflow for the cache. Text only, one request at a time, 4K to 64K context; no draft layer in this release.
 
 [Model card](https://huggingface.co/RecursiveSI/flint-v1.1) · [Unsloth GGUF](https://huggingface.co/unsloth/flint-v1.1-GGUF) · [Engine guide](docs/FLINT.md)
 

@@ -1,15 +1,19 @@
 // flint_gpu_engine.hpp - the GPU lane of the Flint engine (M2: correctness first).
 //
 // It runs the same forward pass as the CPU reference, with the arithmetic in the kernels of
-// flint_cuda_kernels.cuh. Weights are not uploaded as a whole: every matrix-vector product copies
-// the rows it needs from the mapped GGUF into a staging buffer and dequantizes them inside the
-// kernel, so a 42 GB Q8_0 file runs on a 10 GB card. The KV cache lives on the device.
+// flint_cuda_kernels.cuh (CUDA, AMD HIP, Intel SYCL, or host emulation) or in the Metal
+// implementation (flint_metal_engine.mm). Weights are not uploaded as a whole: every
+// matrix-vector product copies the rows it needs from the mapped GGUF into a staging buffer and
+// dequantizes them, so a large GGUF runs on a smaller card. The KV cache lives on the device.
 //
-// Built with STRATA_ENABLE_CUDA it uses the GPU; without it the same code runs on the host with
-// the kernels executed one thread at a time, which is how the kernel math is tested.
+// CUDA, HIP and SYCL dequantize inside the kernel. The Metal lane dequantizes each row on the host
+// with the shared scalar decoder, copies float32 rows to a shared Metal buffer and runs its
+// float32 kernels there; this keeps every GGUF type available on Metal without a second decoder,
+// at the cost of more memory traffic. The Metal backend is an implementation without hardware
+// validation in this build. The HIP and SYCL lanes are likewise written but not hardware-tested.
 //
 // What this lane does not do yet (M3): fused kernels, tensor cores, expert caches, KV
-// quantization, paged KV, batching, CUDA graphs.
+// quantization, paged KV, batching, command graphs.
 
 #pragma once
 
@@ -19,9 +23,11 @@
 #include <vector>
 
 #include "flint_arch.hpp"
-#include "flint_device.hpp"
 #include "flint_gguf.hpp"
 #include "flint_model.hpp"
+#if !defined(FLINT_METAL)
+#include "flint_device.hpp"
+#endif
 
 namespace flint {
 
@@ -32,6 +38,31 @@ struct GpuOptions {
     size_t staging_bytes = 64u << 20;   // weight bytes copied to the device per chunk
     bool verbose = false;
 };
+
+#if defined(FLINT_METAL)
+
+// Objective-C++ backend with an opaque implementation; same public contract as the other lanes.
+class GpuEngine {
+public:
+    GpuEngine(const Model& m, const Weights& w, const GpuOptions& opt);
+    ~GpuEngine();
+
+    void reset();
+    const std::vector<float>& forward(uint32_t token);
+
+    uint32_t position() const;
+    const std::vector<float>& logits() const;
+    uint32_t greedy() const;
+    const char* backend() const;
+    size_t device_bytes() const;
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
+#else
 
 class GpuEngine {
 public:
@@ -70,5 +101,7 @@ private:
     std::unique_ptr<PinnedBuffer> pinned_;
     size_t device_bytes_ = 0;
 };
+
+#endif
 
 }  // namespace flint

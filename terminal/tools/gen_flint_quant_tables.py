@@ -73,7 +73,7 @@ def render() -> str:
         "",
         "#include <cstdint>",
         "",
-        "#if defined(__CUDACC__)",
+        "#if defined(__CUDACC__) || defined(__HIPCC__)",
         "#define FLINT_TABLE_DEVICE __device__",
         "#else",
         "#define FLINT_TABLE_DEVICE",

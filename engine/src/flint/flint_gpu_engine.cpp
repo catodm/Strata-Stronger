@@ -1,4 +1,5 @@
-// flint_gpu_engine.cpp - the GPU lane. See flint_gpu_engine.hpp for what it does and does not do.
+// flint_gpu_engine.cpp - the GPU lane (CUDA, AMD HIP, Intel SYCL, or host emulation). See
+// flint_gpu_engine.hpp for what it does and does not do.
 
 #include "flint_gpu_engine.hpp"
 
@@ -11,13 +12,6 @@
 #include "flint_cuda_kernels.cuh"
 #include "flint_quant_decode.hpp"
 #include "flint_ref.hpp"   // load_row, for the rows that are prepared on the host
-
-#if !defined(__CUDACC__)
-namespace flint {
-// Defined once for the host emulation build; the kernels' launch macro iterates it.
-long flint_emulated_tid = 0;
-}  // namespace flint
-#endif
 
 namespace flint {
 

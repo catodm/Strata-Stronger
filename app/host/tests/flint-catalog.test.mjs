@@ -60,7 +60,9 @@ test('Flint server constants match Python flint_family.py and flint_fit.py', () 
   assert.ok(pyFam.includes('KV_FORMATS = ("auto", "fp16")'));
   assert.ok(pyFam.includes('DEFAULT_KV = "auto"'));
   assert.ok(pyFit.includes('KV_BYTES_PER_TOKEN = fam.LAYERS * fam.KV_HEADS * fam.HEAD_DIM * 4 * 2'));
-  assert.ok(pyFam.includes('"windows-x86_64": {"cuda": True, "hip": False, "sycl": False, "metal": False}'));
+  assert.ok(pyFam.includes('"windows-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False}'));
+  assert.ok(pyFam.includes('"linux-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False}'));
+  assert.ok(pyFam.includes('"macos-arm64": {"cuda": False, "hip": False, "sycl": False, "metal": True}'));
 
   const order = flintCat.FLINT_ORDER;
   assert.deepEqual([...order], ['UD-IQ1_M', 'UD-IQ2_XXS', 'UD-Q2_K_XL', 'UD-IQ3_XXS', 'UD-Q3_K_XL', 'UD-Q4_K_XL', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'Q8_0', 'BF16']);
@@ -112,6 +114,8 @@ test('Flint native-strata helpers, run-config validation, model IDs and refusals
   assert.equal(flintCat.flintNotOffered({ flint: { shipped: false, backend_words: 'CUDA only.' } }), true);
   assert.equal(flintCat.flintNotOfferedNote({ flint: { shipped: false, backend_words: 'CUDA only.' } }), 'CUDA only.');
   assert.equal(flintCat.flintNotOfferedNote({ flint: { shipped: false, backend_words: null } }), 'Recursive Flint v1.1 has no engine for this computer in this release yet.');
+  assert.equal(flintCat.flintPreviewNote({ flint: { shipped: true, preview_words: 'AMD HIP is an untested preview.' } }), 'AMD HIP is an untested preview.');
+  assert.equal(flintCat.flintPreviewNote({ flint: { shipped: false, backend_words: 'No engine.', preview_words: 'ignored' } }), null);
   assert.deepEqual(flintCat.withoutUnofferedFlint([{ family: 'flint', sizes: [{ model: 'UD-Q4_K_XL', flint: { shipped: true } }, { model: 'Q8_0', offered: false }, { model: 'BF16', offered: false, installed: true }] }])[0].sizes.map(s => s.model), ['UD-Q4_K_XL', 'BF16']);
   assert.deepEqual(flintCat.orderFlintSizes([{ model: 'UD-Q4_K_XL' }, { model: 'Q8_0' }, { model: 'UD-IQ1_M' }]).map(s => s.model), ['UD-IQ1_M', 'UD-Q4_K_XL', 'Q8_0']);
 });

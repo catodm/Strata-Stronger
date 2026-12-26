@@ -396,13 +396,15 @@ EOS_DEVELOPER_ID = 150_018
 ASSISTANT_ID = 150_004
 END_TEXTS = ("<|end_of_text|>", "<|user|>", "<|observation|>", "<|developer|>")
 
-#: The GPU lane is the only built lane today; the other backends are listed for the catalog words.
+#: All four GPU lanes are implemented. CUDA is hardware-validated (RTX 3080); HIP, SYCL and Metal
+#: are written from scratch but have not been hardware-tested in this build.
 BACKENDS = ("cuda", "hip", "sycl", "metal")
+UNTESTED_BACKENDS = ("hip", "sycl", "metal")
 SHIPPED_BACKENDS = {
-    "windows-x86_64": {"cuda": True, "hip": False, "sycl": False, "metal": False},
-    "linux-x86_64": {"cuda": True, "hip": False, "sycl": False, "metal": False},
+    "windows-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False},
+    "linux-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False},
     "linux-aarch64": {"cuda": True, "hip": False, "sycl": False, "metal": False},
-    "macos-arm64": {"cuda": False, "hip": False, "sycl": False, "metal": False},
+    "macos-arm64": {"cuda": False, "hip": False, "sycl": False, "metal": True},
 }
 _BACKEND_LABELS = {
     "cuda": "NVIDIA CUDA",
@@ -481,7 +483,21 @@ def engine_offered(backend: str | None, feed=None, platform: str | None = None) 
 def not_shipped_words(backend: str | None) -> str:
     be = str(backend or "cuda").lower()
     label = _BACKEND_LABELS.get(be, be)
-    return f"Recursive Flint v1.1 has no {label} engine in this release yet (Coming in a later version)."
+    return f"Recursive Flint v1.1 has no {label} engine for this computer in this release yet (Coming in a later version)."
+
+
+def backend_untested(backend: str | None) -> bool:
+    """True for a written-but-not-hardware-validated lane (AMD HIP, Intel SYCL, Apple Metal)."""
+    return str(backend or "cuda").lower() in UNTESTED_BACKENDS
+
+
+def preview_words(backend: str | None) -> str | None:
+    """One plain line for a backend that ships as an untested preview, or None for the validated CUDA lane."""
+    be = str(backend or "cuda").lower()
+    if be not in UNTESTED_BACKENDS:
+        return None
+    label = _BACKEND_LABELS.get(be, be)
+    return f"Recursive Flint v1.1 on {label} is an untested preview: the lane is implemented but has not been run on this hardware by the build team."
 
 
 def not_offered_words(backend: str | None, feed=None) -> str | None:

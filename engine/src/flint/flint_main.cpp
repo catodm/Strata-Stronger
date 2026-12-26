@@ -35,7 +35,7 @@ using namespace flint;
 
 void usage() {
     std::fprintf(stderr,
-                 "strata-flint - Recursive Flint / Flint v1.1 engine (CPU reference lane)\n"
+                 "strata-flint - Recursive Flint / Flint v1.1 engine (CPU reference, CUDA, HIP, SYCL or Metal)\n"
                  "\n"
                  "  strata-flint --info FILE\n"
                  "  strata-flint --ref FILE --tokens 1,2,3 [--gen N] [--top K] [--positions N]\n"
@@ -46,7 +46,7 @@ void usage() {
                  "\n"
                  "  --info       print the header, metadata, geometry and tensor-role coverage\n"
                  "  --ref        run the CPU reference forward pass over the given token ids\n"
-                 "  --gpu        run the GPU lane (CUDA when built with it, host emulation otherwise)\n"
+                 "  --gpu        run the GPU lane (the backend selected at build time; host emulation otherwise)\n"
                  "  --parity     run the reference and the GPU lane on the same tokens and compare\n"
                  "  --tol        largest allowed absolute logit difference for --parity (default 2e-3)\n"
                  "  --tokens     comma-separated token ids, fed in order from position 0\n"

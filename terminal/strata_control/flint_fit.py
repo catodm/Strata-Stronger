@@ -159,6 +159,7 @@ def fit_row(
         "recommended_build": rec,
         "mode": mode,
         "words": p.note,
+        "preview_words": fam.preview_words(backend),
         "placement": {"vram_gb": vram_use, "ram_gb": ram_use, "ssd_gb": round(weight_gib, 1)},
         "unified": bool(is_uma),
         "context": p.context,

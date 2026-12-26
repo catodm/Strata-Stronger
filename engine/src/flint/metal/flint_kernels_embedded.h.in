@@ -1,0 +1,3 @@
+// Generated from flint_kernels.metal at configure time. Do not edit the generated copy.
+#pragma once
+static const char* const kFlintMetalKernelSource = R"FLINT_METAL(@FLINT_METAL_KERNEL_SOURCE@)FLINT_METAL";

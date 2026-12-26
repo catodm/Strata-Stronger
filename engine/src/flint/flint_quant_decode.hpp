@@ -21,7 +21,7 @@ namespace quant {
 // The table-reading decoders are needed on the host in the C++ reference build and on the device
 // in the CUDA build; in a CUDA translation unit they are device-only so that __device__ codebooks
 // are never referenced from a host function.
-#if defined(__CUDACC__)
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #define FLINT_QUANT_DEV __device__
 #else
 #define FLINT_QUANT_DEV
@@ -50,14 +50,14 @@ FLINT_HD inline float fp16_to_fp32(uint16_t h) {
         bits = sign | ((exp + 127 - 15) << 23) | (man << 13);
     }
     float f;
-    memcpy(&f, &bits, sizeof(f));
+    FLINT_MEMCPY(&f, &bits, sizeof(f));
     return f;
 }
 
 FLINT_HD inline float bf16_to_fp32(uint16_t b) {
     const uint32_t bits = static_cast<uint32_t>(b) << 16;
     float f;
-    memcpy(&f, &bits, sizeof(f));
+    FLINT_MEMCPY(&f, &bits, sizeof(f));
     return f;
 }
 
@@ -153,7 +153,7 @@ FLINT_QUANT_DEV inline void decode_q5_1(const uint8_t* b, float* out) {
 // Q8_K: fp32 scale, 256 int8 values, 16 uint16 block sums (used only by callers that need partial dots).
 FLINT_QUANT_DEV inline void decode_q8_k(const uint8_t* b, float* out) {
     float d;
-    memcpy(&d, b, sizeof(d));
+    FLINT_MEMCPY(&d, b, sizeof(d));
     const int8_t* q = reinterpret_cast<const int8_t*>(b + 4);
     for (uint32_t i = 0; i < 256; ++i) out[i] = static_cast<float>(q[i]) * d;
 }
@@ -471,7 +471,7 @@ FLINT_QUANT_DEV inline bool decode_block(uint32_t type, const uint8_t* b, float*
     switch (type) {
     case 0: {
         float f;
-        memcpy(&f, b, sizeof(f));
+        FLINT_MEMCPY(&f, b, sizeof(f));
         out[0] = f;
         return true;
     }

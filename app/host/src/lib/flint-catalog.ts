@@ -34,7 +34,7 @@ export interface FlintSizeLike {
   offered?: boolean;
   offered_note?: string | null;
   installed?: boolean;
-  flint?: { shipped?: boolean; backend_words?: string | null } | null;
+  flint?: { shipped?: boolean; backend_words?: string | null; preview_words?: string | null } | null;
 }
 
 export const flintNotOffered = (size: FlintSizeLike | null | undefined): boolean =>
@@ -44,6 +44,9 @@ export const flintNotOfferedNote = (size: FlintSizeLike | null | undefined): str
   flintNotOffered(size)
     ? (size?.offered_note || size?.flint?.backend_words || 'Recursive Flint v1.1 has no engine for this computer in this release yet.')
     : null;
+
+export const flintPreviewNote = (size: FlintSizeLike | null | undefined): string | null =>
+  flintNotOffered(size) ? null : (size?.flint?.preview_words || null);
 
 export function withoutUnofferedFlint<G extends { family: string; sizes: FlintSizeLike[] }>(groups: G[]): G[] {
   return groups.flatMap(g => {

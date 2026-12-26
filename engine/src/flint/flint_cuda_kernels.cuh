@@ -2,13 +2,13 @@
 // independent of every other thread's.
 //
 // Why independent threads: a kernel that only reads its own inputs and writes its own output needs
-// no shared memory and no barrier, so the same source runs unchanged under a host emulation loop
-// (one thread at a time) and under CUDA (thousands at a time). That lets the unit tests check the
-// kernel math on a machine with no GPU, and it keeps the first CUDA lane easy to read. The tuned
-// kernels with shared memory, tensor cores and fused passes come later.
+// no shared memory and no barrier, so the same math runs under a host emulation loop, under CUDA,
+// under AMD HIP, and under Intel SYCL. The Metal lane keeps its own kernel source file because it
+// dequantizes rows on the host and runs float32 kernels there.
 //
-// Compiled as CUDA when the build enables STRATA_ENABLE_CUDA; otherwise the emulation macros make
-// this file ordinary C++.
+// The *_impl functions take the thread index explicitly. Each backend adds the thin launch
+// wrapper it needs: __global__ entry points for CUDA/HIP, or ordinary inline functions for the
+// SYCL/host-emulation FLINT_LAUNCH loops.
 
 #pragma once
 
@@ -19,10 +19,10 @@
 #include "flint_math.hpp"
 #include "flint_quant_decode.hpp"
 
-#if defined(__CUDACC__)
-
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #define FLINT_GLOBAL __global__
 #define FLINT_TID() (static_cast<long>(blockIdx.x) * blockDim.x + threadIdx.x)
+#define FLINT_KD __device__ inline
 #define FLINT_LAUNCH(kernel, threads, ...)                                              \
     do {                                                                                \
         const long flint_n_ = static_cast<long>(threads);                               \
@@ -31,21 +31,35 @@
         }                                                                               \
     } while (0)
 
+#elif defined(FLINT_SYCL)
+#define FLINT_GLOBAL
+#define FLINT_TID() (flint_tid_)
+#define FLINT_KD inline
+// The lambda captures the pointer and scalar arguments by value and calls the explicit-tid
+// implementation. An in-order USM queue preserves launch order; device_synchronize() waits.
+#define FLINT_LAUNCH(kernel, threads, ...)                                              \
+    do {                                                                                \
+        const long flint_n_ = static_cast<long>(threads);                               \
+        if (flint_n_ > 0) {                                                             \
+            ::flint::sycl_queue().parallel_for(                                         \
+                sycl::range<1>(static_cast<size_t>(flint_n_)),                          \
+                [=](sycl::id<1> flint_id_) {                                            \
+                    kernel(static_cast<long>(flint_id_[0]), __VA_ARGS__);               \
+                });                                                                     \
+        }                                                                               \
+    } while (0)
+
 #else  // host emulation
 
-namespace flint {
-// The index of the thread the emulation loop is currently running.
-extern long flint_emulated_tid;
-}  // namespace flint
-
 #define FLINT_GLOBAL
-#define FLINT_TID() (::flint::flint_emulated_tid)
-#define FLINT_LAUNCH(kernel, threads, ...)                            \
-    do {                                                              \
-        const long flint_n_ = static_cast<long>(threads);             \
-        for (::flint::flint_emulated_tid = 0; ::flint::flint_emulated_tid < flint_n_; ++::flint::flint_emulated_tid) { \
-            kernel(__VA_ARGS__);                                      \
-        }                                                             \
+#define FLINT_TID() (flint_tid_)
+#define FLINT_KD inline
+#define FLINT_LAUNCH(kernel, threads, ...)                                              \
+    do {                                                                                \
+        const long flint_n_ = static_cast<long>(threads);                               \
+        for (long flint_tid_ = 0; flint_tid_ < flint_n_; ++flint_tid_) {                \
+            kernel(flint_tid_, __VA_ARGS__);                                            \
+        }                                                                               \
     } while (0)
 
 #endif
@@ -76,190 +90,174 @@ FLINT_HD inline float f16_to_f32(uint16_t h) {
         bits = sign | ((exp + 127 - 15) << 23) | (man << 13);
     }
     float f;
-    memcpy(&f, &bits, sizeof(f));
+    FLINT_MEMCPY(&f, &bits, sizeof(f));
     return f;
 }
 
 FLINT_HD inline float bf16_to_f32(uint16_t b) {
     const uint32_t bits = static_cast<uint32_t>(b) << 16;
     float f;
-    memcpy(&f, &bits, sizeof(f));
+    FLINT_MEMCPY(&f, &bits, sizeof(f));
     return f;
 }
 
 // ---- normalization ---------------------------------------------------------------------------------
 
-// One thread per element: out[i] = x[i]^2. The caller sums the squares next.
-FLINT_GLOBAL void squares(const float* x, float* out, int n) {
-    const long i = FLINT_TID();
-    if (i >= n) return;
-    out[i] = x[i] * x[i];
+FLINT_KD void squares_impl(long t, const float* x, float* out, int n) {
+    if (t >= n) return;
+    out[t] = x[t] * x[t];
 }
 
-// One thread: out[0] = sum of a[0..n). Used for the sums of squares (n is a few thousand at most).
-FLINT_GLOBAL void sum(const float* a, float* out, int n) {
-    if (FLINT_TID() != 0) return;
-    double acc = 0.0;
+FLINT_KD void sum_impl(long t, const float* a, float* out, int n) {
+    if (t != 0) return;
+    flint_acc acc = 0;
     for (int i = 0; i < n; ++i) acc += a[i];
     out[0] = static_cast<float>(acc);
 }
 
-// One thread per element: out[i] = x[i] * rsqrt(sum_sq / n + eps) * w[i].
-FLINT_GLOBAL void rmsnorm_apply(const float* x, const float* w, const float* sum_sq, float* out, int n, float eps) {
-    const long i = FLINT_TID();
-    if (i >= n) return;
-    const float scale = 1.0f / ::sqrtf(sum_sq[0] / static_cast<float>(n) + eps);
-    out[i] = x[i] * scale * w[i];
+FLINT_KD void rmsnorm_apply_impl(long t, const float* x, const float* w, const float* sum_sq, float* out, int n, float eps) {
+    if (t >= n) return;
+    const float scale = 1.0f / FLINT_SQRTF(sum_sq[0] / static_cast<float>(n) + eps);
+    out[t] = x[t] * scale * w[t];
 }
 
 // ---- matrix-vector products: one thread per output row --------------------------------------------
 
-FLINT_GLOBAL void matvec_f32(const float* w, const float* x, float* y, long rows, long cols, long first_row) {
-    const long r = FLINT_TID();
-    if (r >= rows) return;
-    const float* row = w + (first_row + r) * cols;
-    double acc = 0.0;
-    for (long i = 0; i < cols; ++i) acc += static_cast<double>(row[i]) * x[i];
-    y[r] = static_cast<float>(acc);
+FLINT_KD void matvec_f32_impl(long t, const float* w, const float* x, float* y, long rows, long cols, long first_row) {
+    if (t >= rows) return;
+    const float* row = w + (first_row + t) * cols;
+    flint_acc acc = 0;
+    for (long i = 0; i < cols; ++i) acc += static_cast<flint_acc>(row[i]) * x[i];
+    y[t] = static_cast<float>(acc);
 }
 
-FLINT_GLOBAL void matvec_f16(const uint16_t* w, const float* x, float* y, long rows, long cols, long first_row) {
-    const long r = FLINT_TID();
-    if (r >= rows) return;
-    const uint16_t* row = w + (first_row + r) * cols;
-    double acc = 0.0;
-    for (long i = 0; i < cols; ++i) acc += static_cast<double>(f16_to_f32(row[i])) * x[i];
-    y[r] = static_cast<float>(acc);
+FLINT_KD void matvec_f16_impl(long t, const uint16_t* w, const float* x, float* y, long rows, long cols, long first_row) {
+    if (t >= rows) return;
+    const uint16_t* row = w + (first_row + t) * cols;
+    flint_acc acc = 0;
+    for (long i = 0; i < cols; ++i) acc += static_cast<flint_acc>(f16_to_f32(row[i])) * x[i];
+    y[t] = static_cast<float>(acc);
 }
 
-FLINT_GLOBAL void matvec_bf16(const uint16_t* w, const float* x, float* y, long rows, long cols, long first_row) {
-    const long r = FLINT_TID();
-    if (r >= rows) return;
-    const uint16_t* row = w + (first_row + r) * cols;
-    double acc = 0.0;
-    for (long i = 0; i < cols; ++i) acc += static_cast<double>(bf16_to_f32(row[i])) * x[i];
-    y[r] = static_cast<float>(acc);
+FLINT_KD void matvec_bf16_impl(long t, const uint16_t* w, const float* x, float* y, long rows, long cols, long first_row) {
+    if (t >= rows) return;
+    const uint16_t* row = w + (first_row + t) * cols;
+    flint_acc acc = 0;
+    for (long i = 0; i < cols; ++i) acc += static_cast<flint_acc>(bf16_to_f32(row[i])) * x[i];
+    y[t] = static_cast<float>(acc);
 }
 
 // Q8_0 rows: blocks of 32 values, each block a fp16 scale followed by 32 int8 values.
-FLINT_GLOBAL void matvec_q8_0(const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row) {
-    const long r = FLINT_TID();
-    if (r >= rows) return;
-    const uint8_t* row = w + (first_row + r) * (cols / 32) * 34;
-    double acc = 0.0;
+FLINT_KD void matvec_q8_0_impl(long t, const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row) {
+    if (t >= rows) return;
+    const uint8_t* row = w + (first_row + t) * (cols / 32) * 34;
+    flint_acc acc = 0;
     for (long b = 0; b < cols / 32; ++b) {
         uint16_t h;
-        memcpy(&h, row, 2);
+        FLINT_MEMCPY(&h, row, 2);
         const float d = f16_to_f32(h);
         const int8_t* q = reinterpret_cast<const int8_t*>(row + 2);
-        double block = 0.0;
-        for (int i = 0; i < 32; ++i) block += static_cast<double>(q[i]) * x[b * 32 + i];
+        flint_acc block = 0;
+        for (int i = 0; i < 32; ++i) block += static_cast<flint_acc>(q[i]) * x[b * 32 + i];
         acc += block * d;
         row += 34;
     }
-    y[r] = static_cast<float>(acc);
+    y[t] = static_cast<float>(acc);
 }
 
 // Q4_0 rows: fp16 scale, 16 bytes of nibbles, value = (nibble - 8) * scale.
-FLINT_GLOBAL void matvec_q4_0(const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row) {
-    const long r = FLINT_TID();
-    if (r >= rows) return;
-    const uint8_t* row = w + (first_row + r) * (cols / 32) * 18;
-    double acc = 0.0;
+FLINT_KD void matvec_q4_0_impl(long t, const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row) {
+    if (t >= rows) return;
+    const uint8_t* row = w + (first_row + t) * (cols / 32) * 18;
+    flint_acc acc = 0;
     for (long b = 0; b < cols / 32; ++b) {
         uint16_t h;
-        memcpy(&h, row, 2);
+        FLINT_MEMCPY(&h, row, 2);
         const float d = f16_to_f32(h);
         const uint8_t* q = row + 2;
-        double block = 0.0;
+        flint_acc block = 0;
         for (int i = 0; i < 16; ++i) {
-            block += (static_cast<double>(q[i] & 0x0f) - 8.0) * x[b * 32 + i];
-            block += (static_cast<double>(q[i] >> 4) - 8.0) * x[b * 32 + i + 16];
+            block += (static_cast<flint_acc>(q[i] & 0x0f) - 8) * x[b * 32 + i];
+            block += (static_cast<flint_acc>(q[i] >> 4) - 8) * x[b * 32 + i + 16];
         }
         acc += block * d;
         row += 18;
     }
-    y[r] = static_cast<float>(acc);
+    y[t] = static_cast<float>(acc);
 }
 
 // Q4_1 rows: fp16 scale, fp16 min, 16 bytes of nibbles, value = nibble * scale + min.
-FLINT_GLOBAL void matvec_q4_1(const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row) {
-    const long r = FLINT_TID();
-    if (r >= rows) return;
-    const uint8_t* row = w + (first_row + r) * (cols / 32) * 20;
-    double acc = 0.0;
+FLINT_KD void matvec_q4_1_impl(long t, const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row) {
+    if (t >= rows) return;
+    const uint8_t* row = w + (first_row + t) * (cols / 32) * 20;
+    flint_acc acc = 0;
     for (long b = 0; b < cols / 32; ++b) {
         uint16_t hd, hm;
-        memcpy(&hd, row, 2);
-        memcpy(&hm, row + 2, 2);
+        FLINT_MEMCPY(&hd, row, 2);
+        FLINT_MEMCPY(&hm, row + 2, 2);
         const float d = f16_to_f32(hd);
         const float mn = f16_to_f32(hm);
         const uint8_t* q = row + 4;
-        double block = 0.0;
+        flint_acc block = 0;
         for (int i = 0; i < 16; ++i) {
-            block += static_cast<double>(q[i] & 0x0f) * x[b * 32 + i];
-            block += static_cast<double>(q[i] >> 4) * x[b * 32 + i + 16];
+            block += static_cast<flint_acc>(q[i] & 0x0f) * x[b * 32 + i];
+            block += static_cast<flint_acc>(q[i] >> 4) * x[b * 32 + i + 16];
         }
         acc += block * d;
         // Every element of the block carries the same min, so its contribution is min * sum(x).
-        double sx = 0.0;
+        flint_acc sx = 0;
         for (int i = 0; i < 32; ++i) sx += x[b * 32 + i];
-        acc += static_cast<double>(mn) * sx;
+        acc += static_cast<flint_acc>(mn) * sx;
         row += 20;
     }
-    y[r] = static_cast<float>(acc);
+    y[t] = static_cast<float>(acc);
 }
 
 // Any format with block_elements(type) <= 256: decode one block at a time with the shared scalar
-// decoder, then accumulate element by element in double, in the same order as the reference lane.
-FLINT_GLOBAL void matvec_quant(const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row,
-                               uint32_t type, long block_elems, long block_bytes_len) {
-    const long r = FLINT_TID();
-    if (r >= rows) return;
-    const uint8_t* row = w + (first_row + r) * (cols / block_elems) * block_bytes_len;
+// decoder, then accumulate element by element, in the same order as the reference lane.
+FLINT_KD void matvec_quant_impl(long t, const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row,
+                                uint32_t type, long block_elems, long block_bytes_len) {
+    if (t >= rows) return;
+    const uint8_t* row = w + (first_row + t) * (cols / block_elems) * block_bytes_len;
     float decoded[256];
-    double acc = 0.0;
+    flint_acc acc = 0;
     for (long b = 0; b < cols / block_elems; ++b) {
         quant::decode_block(type, row, decoded);
         const long base = b * block_elems;
-        for (long i = 0; i < block_elems; ++i) acc += static_cast<double>(decoded[i]) * x[base + i];
+        for (long i = 0; i < block_elems; ++i) acc += static_cast<flint_acc>(decoded[i]) * x[base + i];
         row += block_bytes_len;
     }
-    y[r] = static_cast<float>(acc);
+    y[t] = static_cast<float>(acc);
 }
 
 // ---- elementwise -----------------------------------------------------------------------------------
 
-FLINT_GLOBAL void swiglu(const float* gate, const float* up, float* out, int n) {
-    const long i = FLINT_TID();
-    if (i >= n) return;
-    out[i] = silu(gate[i]) * up[i];
+FLINT_KD void swiglu_impl(long t, const float* gate, const float* up, float* out, int n) {
+    if (t >= n) return;
+    out[t] = flint::silu(gate[t]) * up[t];
 }
 
-FLINT_GLOBAL void axpy(float* y, const float* x, float a, int n) {
-    const long i = FLINT_TID();
-    if (i >= n) return;
-    y[i] += a * x[i];
+FLINT_KD void axpy_impl(long t, float* y, const float* x, float a, int n) {
+    if (t >= n) return;
+    y[t] += a * x[t];
 }
 
-FLINT_GLOBAL void softcap(float* v, int n, float cap) {
-    const long i = FLINT_TID();
-    if (i >= n || cap <= 0.0f) return;
-    v[i] = cap * ::tanhf(v[i] / cap);
+FLINT_KD void softcap_impl(long t, float* v, int n, float cap) {
+    if (t >= n || cap <= 0.0f) return;
+    v[t] = cap * FLINT_TANHF(v[t] / cap);
 }
 
 // ---- RoPE: one thread per (head, pair) -------------------------------------------------------------
 
-FLINT_GLOBAL void rope(float* v, int heads, int head_dim, float pos, float theta, int interleaved) {
-    const long t = FLINT_TID();
+FLINT_KD void rope_impl(long t, float* v, int heads, int head_dim, float pos, float theta, int interleaved) {
     const int half = head_dim / 2;
     if (t >= static_cast<long>(heads) * half) return;
     const int h = static_cast<int>(t / half);
     const int i = static_cast<int>(t % half);
-    const float inv = 1.0f / ::powf(theta, (2.0f * i) / static_cast<float>(head_dim));
+    const float inv = 1.0f / FLINT_POWF(theta, (2.0f * i) / static_cast<float>(head_dim));
     const float ang = pos * inv;
-    const float c = ::cosf(ang);
-    const float s = ::sinf(ang);
+    const float c = FLINT_COSF(ang);
+    const float s = FLINT_SINF(ang);
     float* p = v + static_cast<long>(h) * head_dim;
     const int a = interleaved ? 2 * i : i;
     const int b = interleaved ? 2 * i + 1 : i + half;
@@ -274,10 +272,8 @@ FLINT_GLOBAL void rope(float* v, int heads, int head_dim, float pos, float theta
 // K and V are laid out [position][kv_head][head_dim] for one layer, `stride` floats apart.
 // scores is [head][position] with `max_pos` columns.
 
-// One thread per (head, position): the scaled dot product of a query head with one key.
-FLINT_GLOBAL void attn_scores(const float* q, const float* K, float* scores, int pos, int first, int heads, int kv_heads,
-                                     int head_dim, int kv_width, int max_pos, float inv_sqrt) {
-    const long t = FLINT_TID();
+FLINT_KD void attn_scores_impl(long t, const float* q, const float* K, float* scores, int pos, int first, int heads, int kv_heads,
+                               int head_dim, int kv_width, int max_pos, float inv_sqrt) {
     const int count = pos - first + 1;
     if (t >= static_cast<long>(heads) * count) return;
     const int h = static_cast<int>(t / count);
@@ -285,35 +281,87 @@ FLINT_GLOBAL void attn_scores(const float* q, const float* K, float* scores, int
     const int kvh = h / (heads / kv_heads);
     const float* qh = q + static_cast<long>(h) * head_dim;
     const float* kj = K + static_cast<long>(j) * kv_width + static_cast<long>(kvh) * head_dim;
-    double acc = 0.0;
-    for (int i = 0; i < head_dim; ++i) acc += static_cast<double>(qh[i]) * kj[i];
+    flint_acc acc = 0;
+    for (int i = 0; i < head_dim; ++i) acc += static_cast<flint_acc>(qh[i]) * kj[i];
     scores[static_cast<long>(h) * max_pos + j] = static_cast<float>(acc) * inv_sqrt;
 }
 
-// One thread per head: softmax over the window plus the learned sink logit.
-FLINT_GLOBAL void attn_softmax(float* scores, const float* sinks, int pos, int first, int heads, int max_pos) {
-    const long h = FLINT_TID();
-    if (h >= heads) return;
-    float* s = scores + h * max_pos + first;
-    const float sink = sinks ? sinks[h] : -INFINITY;
-    softmax_with_sink(s, static_cast<uint32_t>(pos - first + 1), sink);
+FLINT_KD void attn_softmax_impl(long t, float* scores, const float* sinks, int pos, int first, int heads, int max_pos) {
+    if (t >= heads) return;
+    float* s = scores + t * max_pos + first;
+    const float sink = sinks ? sinks[t] : -FLINT_INF;
+    (void)softmax_with_sink(s, static_cast<uint32_t>(pos - first + 1), sink);
 }
 
-// One thread per (head, dimension): the probability-weighted sum of the values.
-FLINT_GLOBAL void attn_output(const float* probs, const float* V, float* out, int pos, int first, int heads, int kv_heads,
-                                     int head_dim, int kv_width, int max_pos) {
-    const long t = FLINT_TID();
+FLINT_KD void attn_output_impl(long t, const float* probs, const float* V, float* out, int pos, int first, int heads, int kv_heads,
+                               int head_dim, int kv_width, int max_pos) {
     if (t >= static_cast<long>(heads) * head_dim) return;
     const int h = static_cast<int>(t / head_dim);
     const int i = static_cast<int>(t % head_dim);
     const int kvh = h / (heads / kv_heads);
-    double acc = 0.0;
+    flint_acc acc = 0;
     for (int j = first; j <= pos; ++j) {
         const float p = probs[static_cast<long>(h) * max_pos + j];
-        acc += static_cast<double>(p) * V[static_cast<long>(j) * kv_width + static_cast<long>(kvh) * head_dim + i];
+        acc += static_cast<flint_acc>(p) * V[static_cast<long>(j) * kv_width + static_cast<long>(kvh) * head_dim + i];
     }
     out[t] = static_cast<float>(acc);
 }
+
+// ---- backend entry points --------------------------------------------------------------------------
+
+#if defined(__CUDACC__) || defined(__HIPCC__)
+
+#define FLINT_KERNEL(name, params, args) FLINT_GLOBAL void name params { name##_impl args; }
+
+FLINT_KERNEL(squares, (const float* x, float* out, int n), (FLINT_TID(), x, out, n))
+FLINT_KERNEL(sum, (const float* a, float* out, int n), (FLINT_TID(), a, out, n))
+FLINT_KERNEL(rmsnorm_apply, (const float* x, const float* w, const float* sum_sq, float* out, int n, float eps), (FLINT_TID(), x, w, sum_sq, out, n, eps))
+FLINT_KERNEL(matvec_f32, (const float* w, const float* x, float* y, long rows, long cols, long first_row), (FLINT_TID(), w, x, y, rows, cols, first_row))
+FLINT_KERNEL(matvec_f16, (const uint16_t* w, const float* x, float* y, long rows, long cols, long first_row), (FLINT_TID(), w, x, y, rows, cols, first_row))
+FLINT_KERNEL(matvec_bf16, (const uint16_t* w, const float* x, float* y, long rows, long cols, long first_row), (FLINT_TID(), w, x, y, rows, cols, first_row))
+FLINT_KERNEL(matvec_q8_0, (const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row), (FLINT_TID(), w, x, y, rows, cols, first_row))
+FLINT_KERNEL(matvec_q4_0, (const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row), (FLINT_TID(), w, x, y, rows, cols, first_row))
+FLINT_KERNEL(matvec_q4_1, (const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row), (FLINT_TID(), w, x, y, rows, cols, first_row))
+FLINT_KERNEL(matvec_quant, (const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row, uint32_t type, long block_elems, long block_bytes_len),
+             (FLINT_TID(), w, x, y, rows, cols, first_row, type, block_elems, block_bytes_len))
+FLINT_KERNEL(swiglu, (const float* gate, const float* up, float* out, int n), (FLINT_TID(), gate, up, out, n))
+FLINT_KERNEL(axpy, (float* y, const float* x, float a, int n), (FLINT_TID(), y, x, a, n))
+FLINT_KERNEL(softcap, (float* v, int n, float cap), (FLINT_TID(), v, n, cap))
+FLINT_KERNEL(rope, (float* v, int heads, int head_dim, float pos, float theta, int interleaved), (FLINT_TID(), v, heads, head_dim, pos, theta, interleaved))
+FLINT_KERNEL(attn_scores, (const float* q, const float* K, float* scores, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt),
+             (FLINT_TID(), q, K, scores, pos, first, heads, kv_heads, head_dim, kv_width, max_pos, inv_sqrt))
+FLINT_KERNEL(attn_softmax, (float* scores, const float* sinks, int pos, int first, int heads, int max_pos), (FLINT_TID(), scores, sinks, pos, first, heads, max_pos))
+FLINT_KERNEL(attn_output, (const float* probs, const float* V, float* out, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos),
+             (FLINT_TID(), probs, V, out, pos, first, heads, kv_heads, head_dim, kv_width, max_pos))
+#undef FLINT_KERNEL
+
+#else  // SYCL and host emulation: FLINT_LAUNCH supplies the thread index
+
+#define FLINT_ENTRY(name, params, args) inline void name params { name##_impl args; }
+
+FLINT_ENTRY(squares, (long t, const float* x, float* out, int n), (t, x, out, n))
+FLINT_ENTRY(sum, (long t, const float* a, float* out, int n), (t, a, out, n))
+FLINT_ENTRY(rmsnorm_apply, (long t, const float* x, const float* w, const float* sum_sq, float* out, int n, float eps), (t, x, w, sum_sq, out, n, eps))
+FLINT_ENTRY(matvec_f32, (long t, const float* w, const float* x, float* y, long rows, long cols, long first_row), (t, w, x, y, rows, cols, first_row))
+FLINT_ENTRY(matvec_f16, (long t, const uint16_t* w, const float* x, float* y, long rows, long cols, long first_row), (t, w, x, y, rows, cols, first_row))
+FLINT_ENTRY(matvec_bf16, (long t, const uint16_t* w, const float* x, float* y, long rows, long cols, long first_row), (t, w, x, y, rows, cols, first_row))
+FLINT_ENTRY(matvec_q8_0, (long t, const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row), (t, w, x, y, rows, cols, first_row))
+FLINT_ENTRY(matvec_q4_0, (long t, const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row), (t, w, x, y, rows, cols, first_row))
+FLINT_ENTRY(matvec_q4_1, (long t, const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row), (t, w, x, y, rows, cols, first_row))
+FLINT_ENTRY(matvec_quant, (long t, const uint8_t* w, const float* x, float* y, long rows, long cols, long first_row, uint32_t type, long block_elems, long block_bytes_len),
+            (t, w, x, y, rows, cols, first_row, type, block_elems, block_bytes_len))
+FLINT_ENTRY(swiglu, (long t, const float* gate, const float* up, float* out, int n), (t, gate, up, out, n))
+FLINT_ENTRY(axpy, (long t, float* y, const float* x, float a, int n), (t, y, x, a, n))
+FLINT_ENTRY(softcap, (long t, float* v, int n, float cap), (t, v, n, cap))
+FLINT_ENTRY(rope, (long t, float* v, int heads, int head_dim, float pos, float theta, int interleaved), (t, v, heads, head_dim, pos, theta, interleaved))
+FLINT_ENTRY(attn_scores, (long t, const float* q, const float* K, float* scores, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt),
+            (t, q, K, scores, pos, first, heads, kv_heads, head_dim, kv_width, max_pos, inv_sqrt))
+FLINT_ENTRY(attn_softmax, (long t, float* scores, const float* sinks, int pos, int first, int heads, int max_pos), (t, scores, sinks, pos, first, heads, max_pos))
+FLINT_ENTRY(attn_output, (long t, const float* probs, const float* V, float* out, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos),
+            (t, probs, V, out, pos, first, heads, kv_heads, head_dim, kv_width, max_pos))
+#undef FLINT_ENTRY
+
+#endif
 
 }  // namespace kernels
 }  // namespace flint
