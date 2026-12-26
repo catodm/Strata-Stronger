@@ -1,0 +1,7 @@
+{
+ "note": "Release gate and download sources for Recursive Flint / Flint v1.1 (strata-flint). Pinned to unsloth/flint-v1.1-GGUF commit 3a53d35c54c9cc25c24d535df4d262e10ab04b33. Use STRATA_FLINT_SOURCE for a local mirror.",
+ "released": true,
+ "unsloth_repo": "unsloth/flint-v1.1-GGUF",
+ "unsloth_revision": "3a53d35c54c9cc25c24d535df4d262e10ab04b33",
+ "unsloth_sources": []
+}

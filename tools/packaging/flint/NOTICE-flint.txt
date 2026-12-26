@@ -1,0 +1,13 @@
+Strata engine for Recursive Flint / Flint v1.1 (strata-flint)
+
+This program runs Recursive Flint / Flint v1.1 (Recursive Superintelligence; Apache-2.0), a 39.8 B-parameter Mixture-of-Experts model with about 2.5 B active parameters per token and a 262,144-token native context, in Strata's cleanroom native runtime. The engine reads GGUF files directly: every tensor type in the published builds is decoded by Strata's own quant decoder.
+
+Model: Recursive Flint / Flint v1.1 by Recursive Superintelligence (https://huggingface.co/RecursiveSI/flint-v1.1 and https://huggingface.co/RecursiveSI/flint), distributed under Apache-2.0.
+Unsloth dynamic (UD), Q8_0 and BF16 GGUF packs by Unsloth (https://huggingface.co/unsloth/flint-v1.1-GGUF, Apache-2.0).
+
+Third-party APEX quantizations (not official Flint builds): LocalAI / mudler (mudler/flint-APEX-GGUF, mudler/Flint-v1.1-APEX-GGUF, mudler/Flint-v1.1-abliterated-APEX-GGUF; abliterated base weights by orcarouter) and Myric (Myric/Flint-APEX-GGUF). APEX is a role and layer precision strategy over ordinary GGUF tensor types; those catalog entries carry their own credit and note.
+
+This engine is CUDA only in this release; HIP, Metal and SYCL engines are not included.
+
+Third-party runtime libraries bundled in this package (CUDA runtime libraries, Microsoft Visual C++ runtime on Windows) retain their respective licenses:
+see the licenses/ folder of this package and the notices folder of the Strata release. Model weights and tokenizers are NOT part of this package and are downloaded separately.

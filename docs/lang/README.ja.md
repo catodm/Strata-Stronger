@@ -43,6 +43,19 @@ NVIDIA、AMD、Intel Arc、Apple Silicon の **12 GiB 以上のグラフィッ�
 </details>
 
 <details>
+<summary><img src="../media/models/recursive.svg" width="22" alt="" align="middle"> &nbsp;<b>Recursive Flint v1.1</b></summary>
+
+| 提供元 | 選択肢 |
+| --- | --- |
+| **Unsloth** | UD-IQ1\_M, UD-IQ2\_XXS, UD-Q2\_K\_XL, UD-IQ3\_XXS, UD-Q3\_K\_XL, UD-Q4\_K\_XL, UD-Q5\_K\_XL, UD-Q6\_K\_XL, Q8\_0, BF16 |
+
+Recursive Flint / Flint v1.1 は 39.8 B パラメータの Mixture-of-Experts モデルです（約 2.5 B が活性、Apache-2.0）。NVIDIA CUDA カード（Windows と Linux）で GGUF から直接動作します。重みはファイルから読み込まれ、カードは会話キャッシュと作業用バッファを保持し、キャッシュは RAM にオーバーフローできます。テキスト専用、1 リクエストずつ、コンテキスト 4K〜64K、このリリースにドラフト層はありません。
+
+[Model card](https://huggingface.co/RecursiveSI/flint-v1.1) · [Unsloth GGUF](https://huggingface.co/unsloth/flint-v1.1-GGUF) · [Engine guide](../FLINT.md)
+
+</details>
+
+<details>
 <summary><img src="../media/models/meta.svg" width="22" alt="" align="middle"> &nbsp;<b>Meta Muse-Glimmer 1.5 30B</b></summary>
 
 | 提供元 | 選択肢 |

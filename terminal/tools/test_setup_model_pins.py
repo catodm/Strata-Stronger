@@ -252,6 +252,11 @@ class InstalledModelsNeedNoNetwork(unittest.TestCase):
                     'base = (endpoint if endpoint is not None else (os.environ.get("HF_ENDPOINT") or "").strip().rstrip("/") or HF_DEFAULT)',
                     'TOKENIZER_HF_BASE = "https://huggingface.co/tencent/Hy4-flash/resolve/main"',  # hy4_family.py tokenizer_sources (used by setup/fetch behind acquisition.require)
                     'return f"https://huggingface.co/{repo}/resolve/{revision}"',   # inkling_family.hf_base (0.2.23): the pinned-commit addresses of the Inkling downloads, only setup.py opens them (behind acquisition.require)
+                    'return "https://huggingface.co/%s/resolve/%s" % (repo, revision)',   # flint_family.hf_base: pinned-commit addresses of Flint GGUF packs, only setup.py opens them (behind acquisition.require)
+                    'Accepts huggingface.co, hf.co, hf-mirror.com and any configured HF_ENDPOINT host; rejects path traversal.""',   # discovery.parse_hf_resolve_url: URL parser only, opens nothing
+                    'is_hf = (host == "huggingface.co" or host.endswith(".huggingface.co")',
+                    'or host == "hf.co" or host.endswith(".hf.co")',
+                    'or host == "hf-mirror.com" or host.endswith(".hf-mirror.com")',
                     'DFLASH2_URL = f"https://huggingface.co/incoai/Inkling-2-Mini-DFlash2/resolve/{DFLASH2_COMMIT}/model.safetensors"',   # inkling_family.py: the pinned DFlash 2 file, only setup.py opens it (behind acquisition.require)
                     'MTP_BASE = f"https://huggingface.co/thinkingmachines/Inkling-2-Mini/resolve/{MTP_COMMIT}"',   # inkling_family.py: the pinned drafter source, only setup.py opens it (behind acquisition.require)  # inkling_family.py comment (nothing opens it)
                     '"""True when `hostname` is Hugging Face (huggingface.co / hf.co) or the configured HF_ENDPOINT host."""',  # transfer.py _hf_host() host check for HF_TOKEN scoping (opens nothing)

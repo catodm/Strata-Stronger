@@ -357,7 +357,7 @@ from serve.server_parts.openai_api import (  # noqa: F401  (moved unchanged, fil
     openai_collect,
 )
 from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_END, ChatTemplate, Event,  # noqa: E402
-                            Hy4OutputParser, InklingOutputParser, JsonOutputParser, OutputParser,
+                            FlintOutputParser, Hy4OutputParser, InklingOutputParser, JsonOutputParser, OutputParser,
                             parser_for_template, anthropic_to_messages, anthropic_tools,
                             forced_call, images_of, literal_tags, mark_json_literals, mark_think_literals, openai_to_messages, require_messages,
                             tool_choice_of, unmark_think_literals, thinking_enabled, WRITTEN_CALLS,
@@ -382,6 +382,8 @@ from serve import nemochonk_images  # noqa: E402
 from serve import muse_kind  # noqa: E402
 from serve import muse_dialect  # noqa: E402
 from serve import dsv41_kind  # noqa: E402
+from serve import flint_kind  # noqa: E402
+from serve import flint_dialect  # noqa: E402
 from serve import dsml  # noqa: E402
 from serve import ds_pictures  # noqa: E402
 from serve import qwen4_kind  # noqa: E402
@@ -1035,15 +1037,16 @@ class StrataEngine:
         self.nemochonk_engine = nemochonk_kind.is_nemochonk_exe(exe)   # NemoChonk-Nano-95B-A7B (serve/nemochonk_kind.py): one request at a time, a memory tier, no logprobs, no logit bias, no penalties; min_p is taken
         self.muse_engine = muse or muse_kind.is_muse_exe(exe)   # Muse Glimmer 30B (serve/muse_kind.py): the arch or program name says it
         self.dsv41_engine = dsv41_kind.is_dsv41_exe(exe)        # DeepSeek-V4.1-Flash-1214 (serve/dsv41_kind.py): direct GGUF + Engram + DSpark-3 + Vision
+        self.flint_engine = flint_kind.is_flint_exe(exe)        # Recursive Flint / Flint v1.1 (serve/flint_kind.py): GGUF-direct, streaming weights
         self._shape_muse = muse                               # restart() and the retries below build again from this instance
         self.stat = {}                   # the last request's STAT line (Ling / NemoChonk: lookahead hit rate, bytes per token, tok/s), see ling32_kind.parse_stat
         self.session_save_reclaim = '--session-save-reclaim' in args
-        paths = {k: v for k, v in zip(args, args[1:]) if k in ("--native", "--pack") or ((self.ling32_engine or self.nemochonk_engine or self.muse_engine or self.dsv41_engine) and k == "--model")}
+        paths = {k: v for k, v in zip(args, args[1:]) if k in ("--native", "--pack") or ((self.ling32_engine or self.nemochonk_engine or self.muse_engine or self.dsv41_engine or self.flint_engine) and k == "--model")}
         self.model_path = paths.get("--native") or paths.get("--model") or paths.get("--pack", "pack/full")
         self.log_path = log
         self.proc, self.pump, self.log = None, None, None
         self.ended, self.unloaded = True, True
-        ctx_flag = "--max-context" if "--max-context" in args else "--max-ctx" if "--max-ctx" in args else "--context"
+        ctx_flag = "--max-context" if "--max-context" in args else "--max-ctx" if "--max-ctx" in args else "--ctx" if (self.flint_engine and "--ctx" in args) else "--context"
         self.max_context = int(args[args.index(ctx_flag) + 1]) if ctx_flag in args else 4096
         self.tail_role_token = inkling_dialect.tail_role_token_of(args)   # the engine's --tail-role-token (-1: none): where its prompt checkpoint sits (_slot_prefix)
         self.can_stop = False           # the engine honours a STOP line mid-request (READY <ctx> stop)
@@ -4391,7 +4394,7 @@ def mtp_retry_args(cfg: dict, exe: str | None, extra: list[str] | None = None) -
     """The arguments to start again with when an Auto start that picked DFlash2 ends before the engine is ready: the same start with the MTP (or no drafter, when
     the MTP layer is not on this computer). None when there is nothing to retry: the person named DFlash2 themselves (that start fails with its reason, as it
     should), the choice was not DFlash2, or the MTP arguments are the same. Builds the arguments without any line or note (engine_args announce=False)."""
-    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg) or nemochonk_kind.is_nemochonk(cfg) or muse_kind.is_muse(cfg) or dsv41_kind.is_dsv41(cfg):
+    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg) or nemochonk_kind.is_nemochonk(cfg) or muse_kind.is_muse(cfg) or dsv41_kind.is_dsv41(cfg) or flint_kind.is_flint(cfg):
         return None
     if drafting.normalize(cfg.get("drafting")) != "auto" or "args" not in cfg or drafting.q4_lite_draft_mode(cfg) == "dflash2":
         return None
@@ -4409,7 +4412,7 @@ def nodraft_retry_args(cfg: dict, exe: str | None, extra: list[str] | None = Non
     """The arguments to start again with when an Auto start ends before the engine is ready because a card ran out of memory: the same start with no drafter
     (the draft layer and DFlash2's buffers are the biggest optional part on a card that is short), never the MTP in place of DFlash2.  None when the drafting
     was not Auto (the person named a drafter: that start fails with the engine's reason), when the first start has no drafter anyway, or when nothing differs."""
-    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg) or nemochonk_kind.is_nemochonk(cfg) or muse_kind.is_muse(cfg) or dsv41_kind.is_dsv41(cfg):
+    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg) or nemochonk_kind.is_nemochonk(cfg) or muse_kind.is_muse(cfg) or dsv41_kind.is_dsv41(cfg) or flint_kind.is_flint(cfg):
         return None
     if drafting.normalize(cfg.get("drafting")) != "auto" or "args" not in cfg or drafting.q4_lite_draft_mode(cfg) == "dflash2":
         return None
@@ -4461,6 +4464,8 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         return muse_kind.engine_args(cfg, exe, announce=announce)
     if dsv41_kind.is_dsv41(cfg):                 # DeepSeek-V4.1-Flash-1214 direct-GGUF engine takes its own flags (serve/dsv41_kind.py)
         return dsv41_kind.engine_args(cfg, exe, announce=announce)
+    if flint_kind.is_flint(cfg):                 # Recursive Flint / Flint v1.1 engine takes its own flags (serve/flint_kind.py)
+        return flint_kind.engine_args(cfg, exe, announce=announce)
     args = list(cfg["args"])
     # "user_args" (strata_control/user_args.py): the options the person set by hand, over the generated ones at every start,
     # so a setup run or the app rewriting "args" cannot undo them (#3216 #3215 #3270)
@@ -4848,7 +4853,7 @@ def pre26_metal_defaults(env: dict, cfg: dict, *, platform_name: str | None = No
     supports_metal4(), Hy4 compiles with a fallback) and are left alone.  Says why, once per process and macOS version.  Returns the names added."""
     if (platform_name or sys.platform) != "darwin" or cfg.get("backend") != "metal":
         return []
-    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg) or nemochonk_kind.is_nemochonk(cfg) or muse_kind.is_muse(cfg) or dsv41_kind.is_dsv41(cfg):
+    if hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg) or ling32_kind.is_ling32(cfg) or nemochonk_kind.is_nemochonk(cfg) or muse_kind.is_muse(cfg) or dsv41_kind.is_dsv41(cfg) or flint_kind.is_flint(cfg):
         return []
     from strata_control import mac_fit
     ver = mac_fit.macos_version() if version is None else version
@@ -5183,6 +5188,7 @@ def refuse_for_split(engine, req: dict) -> None:
     nemochonk_kind.refuse(engine, req)
     muse_kind.refuse(engine, req)
     dsv41_kind.refuse(engine, req)
+    flint_kind.refuse(engine, req)
     if not getattr(engine, "split_engine", False):
         return
     if top_logprobs(req) is not None:
@@ -5351,6 +5357,11 @@ class Service:
             self.stop_ids = set(self.stop_ids) | dsv41_kind.end_ids(tokenizer)
             if isinstance(engine, StrataEngine):
                 engine._model_eos_ids = self.stop_ids.copy()
+        self.flint = getattr(engine, "flint_engine", False) is True    # Recursive Flint / Flint v1.1: <|end_of_text|> / <|user|> / <|observation|> / <|developer|> end a turn
+        if self.flint:
+            self.stop_ids = set(self.stop_ids) | flint_kind.end_ids(tokenizer)
+            if isinstance(engine, StrataEngine):
+                engine._model_eos_ids = self.stop_ids.copy()
         if self.hy4:
             self.stop_ids |= hy4_kind.end_ids(tokenizer)
             self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + hy4_kind.literal_tags(tokenizer))
@@ -5404,6 +5415,9 @@ class Service:
             self.parser_cls = dsml.DsmlOutputParser
             self._force_text = dsml.to_dsml_force
             self.stop_ids = set(self.stop_ids) | dsv41_kind.end_ids(self.tok)
+        if family == "flint":                                 # Recursive Flint / Flint v1.1: <arg_key>/<arg_value> XML tool calls, <think> reasoning
+            self.parser_cls = FlintOutputParser
+            self.stop_ids = set(self.stop_ids) | flint_kind.end_ids(self.tok)
         import serve.frontend as _frontend
         _frontend.use_family(family)
 
@@ -11003,6 +11017,8 @@ def _autocorrect_shape_config(cfg: dict) -> None:
         cfg["arch"] = muse_kind.ARCH
     if not cfg.get("arch") and dsv41_kind.is_dsv41(cfg):
         cfg["arch"] = dsv41_kind.ARCH
+    if not cfg.get("arch") and flint_kind.is_flint(cfg):
+        cfg["arch"] = flint_kind.ARCH
     args = cfg.get("args")
     if not isinstance(args, list):
         return
@@ -11022,6 +11038,11 @@ def _autocorrect_shape_config(cfg: dict) -> None:
             cfg["arch"] = dsv41_kind.ARCH
         if generic_exe:
             cfg["exe"] = dsv41_kind.REFERENCE
+    elif flint_kind.is_flint_model_path(model_val):
+        if cfg.get("arch") != flint_kind.ARCH:
+            cfg["arch"] = flint_kind.ARCH
+        if generic_exe:
+            cfg["exe"] = flint_kind.REFERENCE
     elif hy4_kind.is_hy4_model_path(model_val) or "--engram" in args:
         if cfg.get("arch") != hy4_kind.ARCH:
             cfg["arch"] = hy4_kind.ARCH
@@ -11064,7 +11085,8 @@ def _ensure_shape_tokenizer(cfg: dict, tpath: Path) -> bool:
     is_nemo = nemochonk_kind.is_nemochonk(cfg)           # NemoChonk-Nano-95B-A7B (tools/nemochonk_tokenizer.py): the pack's tokenizer/ folder next to the model
     is_muse = muse_kind.is_muse(cfg)                     # Muse Glimmer 30B: the GGUF's own metadata, written by `strata-muse --export-tokenizer`
     is_dsv41 = dsv41_kind.is_dsv41(cfg)                  # DeepSeek-V4.1-Flash-1214: GGUF metadata (strata_tokenizer.extract_dir) or sibling HF tokenizer.json
-    if not is_hy4 and not is_ink and not is_ling and not is_nemo and not is_muse and not is_dsv41:
+    is_flint = flint_kind.is_flint(cfg) or (bool(model_raw) and flint_kind.is_flint_model_path(model_raw))   # Recursive Flint: GGUF metadata via strata_tokenizer.extract_dir
+    if not is_hy4 and not is_ink and not is_ling and not is_nemo and not is_muse and not is_dsv41 and not is_flint:
         if model_raw and hy4_kind.is_hy4_model_path(model_raw):
             is_hy4 = True
         elif model_raw and ling32_kind.is_ling32_model_path(model_raw):
@@ -11114,6 +11136,17 @@ def _ensure_shape_tokenizer(cfg: dict, tpath: Path) -> bool:
                         return True
         except Exception:                               # noqa: BLE001
             pass
+        return False
+    if is_flint:
+        if model_path is not None and model_path.is_file() and model_path.suffix.lower() == ".gguf":
+            try:
+                import strata_tokenizer as ST
+                ST.extract_dir(model_path, tpath)
+                if (tpath / "vocab.json").is_file():
+                    print(f"[strata] extracted missing tokenizer from {model_path.name} -> {tpath}", flush=True)
+                    return True
+            except Exception:                               # noqa: BLE001
+                pass
         return False
     # 0. Muse Glimmer: the GGUF carries the whole tokenizer; the engine writes the serve directory itself (ship/serve format)
     if is_muse and model_path is not None and model_path.is_file():
@@ -11376,7 +11409,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             config_bytes = Path(a.config).read_bytes()
             cfg = parse_config_text(config_bytes.decode("utf-8-sig"), a.config)
     split_joined_args(cfg)
-    if a.config and a.engine == "strata" and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg) and not ling32_kind.is_ling32(cfg) and not nemochonk_kind.is_nemochonk(cfg) and not muse_kind.is_muse(cfg) and not dsv41_kind.is_dsv41(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
+    if a.config and a.engine == "strata" and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg) and not ling32_kind.is_ling32(cfg) and not nemochonk_kind.is_nemochonk(cfg) and not muse_kind.is_muse(cfg) and not dsv41_kind.is_dsv41(cfg) and not flint_kind.is_flint(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
         cfg = apply_saved_tuning(cfg)
     attestation_key = os.environ.pop("STRATA_OWNER_ATTEST_KEY", None)
     launch_attestation = None
@@ -11638,7 +11671,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.queue_timeout_s = float(queue_timeout) if queue_timeout is not None else None
     if a.engine == "strata":                            # the model card's sampling when nothing else is said (see MODEL_CARD_SAMPLING)
         svc.model_arch = cfg.get("arch") or "qwen4exp"
-        svc.set_family("hy4" if svc.hy4 else "inkling2" if svc.inkling else "ling32" if svc.ling32 else "nemochonk" if svc.nemochonk else "hy4-flash" if svc.model_arch == "hy4-flash"
+        svc.set_family("hy4" if svc.hy4 else "inkling2" if svc.inkling else "ling32" if svc.ling32 else "nemochonk" if svc.nemochonk else "flint" if svc.flint else "hy4-flash" if svc.model_arch == "hy4-flash"
                        else "muse" if svc.muse else "qwen4" if (qwen4_kind.is_qwen4(cfg) or getattr(svc.template, "_is_qwen4", False)) else None)
         if svc.hy4:
             svc._force_text = hy4_dialect.force_text
@@ -11654,7 +11687,10 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             print(f"[strata] NemoChonk-Nano-95B-A7B: reasoning effort is {nemochonk_kind.default_effort(cfg)} for requests that name none; sampling temperature 1.0, top_p 1.0, min_p 0.005 unless the request says", flush=True)
         elif svc.muse:
             svc._force_text = muse_dialect.force_text
-        elif svc.dsv41 or dsv41_kind.is_dsv41(cfg):
+        elif svc.flint or flint_kind.is_flint(cfg):
+            svc._force_text = flint_dialect.force_text
+            print("[strata] Recursive Flint / Flint v1.1: weights stream from the GGUF; context is the KV cache in the card", flush=True)
+        elif svc.dsv41 or dsv41_kind.is_dsv41(cfg) or flint_kind.is_flint(cfg):
             svc.set_family("deepseek41")
             if svc.vision is None:
                 from strata_control import dsv41_family as _dsv41_fam

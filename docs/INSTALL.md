@@ -76,6 +76,14 @@ irm -TimeoutSec 120 https://github.com/Niko1221/Strata/releases/latest/download/
 On Windows, open a **new terminal** afterwards. On Linux and Mac, if `strata` is not found, use the full path printed
 by the installer (normally `~/.local/bin/strata`) or add that folder to your shell's PATH.
 
+Both installers verify the archive's exact size and SHA-256, check the release's signed feed with the unpacked Terminal, and keep an
+earlier install until the new `strata --version` answers; a failed step leaves the previous install and command unchanged.
+
+**Offline or local source:** set `STRATA_FEED` to a local release folder (or a `file://` URL) to install from files on disk; the
+checksum and signed-feed checks still run. To install a local Strata source checkout directly for development, set
+`STRATA_SOURCE_DIR` to the repository root (or its `terminal` folder) for `install.sh` / `$env:STRATA_SOURCE_DIR` for `install.ps1`:
+it links the `strata` command to that checkout, verifies `strata --version`, and needs no network.
+
 ```sh
 strata launch
 ```

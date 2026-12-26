@@ -10,6 +10,7 @@ const SHAPE_BY_FAMILY: Record<string, string> = {
   'glimmer': 'glimmer',
   'deepseek41': 'dsv41',
   'qwen4-35b-a3b': 'q4_lite',
+  'flint': 'flint',
 };
 
 /** True when `family` runs on its own shape engine (e.g. `strata-inkling` or `strata-hy4`) and that shape engine or a ready model of that family is already installed. */

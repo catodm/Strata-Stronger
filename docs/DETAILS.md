@@ -728,6 +728,10 @@ applies at the next start. Network, key, MCP and program keys are not editable t
   cold prompt tokens then finished with no non-finite logits and nothing to clear, where the previous build poisoned
   on about seven of eight.
 
+## Recursive Flint / Flint v1.1 (`strata-flint`)
+
+Recursive Flint and Flint v1.1 share one cleanroom CUDA engine that reads GGUF directly. Weights stream from the file; the card holds the conversation cache (200,704 bytes per token at fp16 storage, fixed 1 GiB working reserve in the planner) and working buffers. Text only, one request at a time, context 4K to 64K, `--kv auto|fp16`, no draft layer. Planned on this PC by `terminal/strata_control/flint_fit.py` (modes `streamed`, `hybrid_kv`, `unified`); HIP, Metal and SYCL engines are not in this release. See [FLINT.md](FLINT.md).
+
 ### Context and limits
 
 - Context is chosen in setup (8K-262K). Requests longer than that are refused, never cut silently.

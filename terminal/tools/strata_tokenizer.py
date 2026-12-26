@@ -88,6 +88,23 @@ DEEPSEEK3_PATTERNS = (
 )
 
 
+# Flint (v1.1): GGUF `tokenizer.ggml.pre` is "flint"; its tokenizer.json pre_tokenizer is a Sequence of
+# three Split rules (1-3 digits, CJK runs, then the GPT-4-style letter/punctuation rule below) followed
+# by ByteLevel.  Transcribed from RecursiveSI/flint-v1.1 tokenizer.json (pre_tokenizer), checked id for
+# id against the Hugging Face tokenizers library (terminal/tools/test_flint_tokenizer_convert.py).
+FLINT_PRES = ("flint",)
+FLINT_PATTERNS = (
+    r"\p{N}{1,3}",
+    "[\u4e00-\u9fa5\u3040-\u309f\u30a0-\u30ff]+",
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
+    r"| ?[\p{P}\p{S}]+[\r\n]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+",
+)
+
+
 # Inkling-2-Mini pre-tokenizer: o200k regex before byte-level BPE with ignore_merges.
 O200K_PATTERN = (
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
@@ -185,6 +202,8 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "ling32"
     if p in NEMOCHONK_PRES:
         return "nemochonk"
+    if p in FLINT_PRES:
+        return "flint"
     if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
         return "deepseek3"
     if p in O200K_PRES or p in LLAMA4_PRES:
@@ -240,7 +259,10 @@ class Tokenizer:
             p0 = self.tokens[i0] if i0 is not None else sys.intern(p0)
             p1 = self.tokens[i1] if i1 is not None else sys.intern(p1)
             self.ranks[(p0, p1)] = i
-        if pre_tokenizer_kind(pre) == "deepseek3":
+        if pre_tokenizer_kind(pre) == "flint":
+            seq = [regex.compile(x) for x in FLINT_PATTERNS]
+            self._split = lambda text: _sequence_findall(seq, text)
+        elif pre_tokenizer_kind(pre) == "deepseek3":
             seq = [regex.compile(x) for x in DEEPSEEK3_PATTERNS]
             self._split = lambda text: _sequence_findall(seq, text)
         elif pre_tokenizer_kind(pre) == "o200k":
@@ -666,9 +688,11 @@ def extract_dir(gguf_path, tok_dir) -> dict:
         "add_bos_token": False,
         "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed for the declared `pre` type.
-        "pre_pattern": O200K_PATTERN if is_o200k else (list(DEEPSEEK3_PATTERNS) if kind == "deepseek3" else QWEN35_PATTERN),
+        "pre_pattern": (O200K_PATTERN if is_o200k else (list(DEEPSEEK3_PATTERNS) if kind == "deepseek3"
+                        else (list(FLINT_PATTERNS) if kind == "flint" else QWEN35_PATTERN))),
         "pre_pattern_source": ("o200k / Inkling-2-Mini pre_tokenizer" if is_o200k
                                else "deepseek3 sequence pre_tokenizer" if kind == "deepseek3"
+                               else "flint sequence pre_tokenizer (RecursiveSI/flint-v1.1 tokenizer.json)" if kind == "flint"
                                else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"),
     }
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")

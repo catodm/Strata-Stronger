@@ -881,11 +881,12 @@ PREVIEW_FAMILIES = OWN_PATH_FAMILIES             # the earlier name (tools and t
 # Tencent Hy4-Flash (220B-A12B), Strata's own `.strata` v1.0 builds: a family with its own engine program (strata-hy4, a component like a model shape's engine), its own files
 # (one build + the Engram shard every build shares + an optional Vision shard) and its own installer, install_hy4_flash.  Not in OWN_PATH_FAMILIES: that table's installer is
 # the single-GGUF one (mmproj, MTP, GGUF tokenizer) and its membership is pinned by tests.  The files, sizes and rules are strata_control/hy4_family.py and hy4_fit.py.
-from strata_control import custom_models, dsv41_family, dsv41_fit, glimmer_family, glimmer_fit, hy4_family, hy4_fit, hy4_gguf, inkling_family, inkling_fit, ling32_family, ling32_fit, nemochonk_family, nemochonk_fit, qwen4_family, qwen4_fit, qwen4_move, qwen4_update  # noqa: E402
+from strata_control import custom_models, dsv41_family, dsv41_fit, flint_family, flint_fit, glimmer_family, glimmer_fit, hy4_family, hy4_fit, hy4_gguf, inkling_family, inkling_fit, ling32_family, ling32_fit, nemochonk_family, nemochonk_fit, qwen4_family, qwen4_fit, qwen4_move, qwen4_update  # noqa: E402
 HF_REVISIONS[hy4_gguf.REPO] = hy4_gguf.REVISION                  # AngelSlim's Hy4-Flash GGUF builds (0.2.25), pinned to the commit hy4_gguf.FILES was read at
 HF_REVISIONS[glimmer_family.GSQ_REPO] = glimmer_family.GSQ_REVISION
 HF_REVISIONS[glimmer_family.UNSLOTH_REPO] = glimmer_family.UNSLOTH_REVISION
 HF_REVISIONS[glimmer_family.COMPANION_REPO] = glimmer_family.COMPANION_REVISION
+HF_REVISIONS[flint_family.UNSLOTH_REPO] = flint_family.UNSLOTH_REVISION
 HY4_FAMILIES = {
     hy4_family.FAMILY: {
         "title": hy4_family.TITLE, "by": hy4_family.BY, "tag": hy4_family.TAG, "name": hy4_family.FAMILY, "arch": hy4_family.ARCH, "hy4": True, "vision": hy4_family.DEFAULT_VISION,
@@ -1034,6 +1035,7 @@ REPO_PINS = {
     glimmer_family.GSQ_REPO: glimmer_family.GSQ_FILES,
     glimmer_family.UNSLOTH_REPO: glimmer_family.UNSLOTH_FILES,
     glimmer_family.COMPANION_REPO: glimmer_family.META_FILES,
+    flint_family.UNSLOTH_REPO: flint_family.FILES,
 }
 # the files of a repository at a commit other than HF_REVISIONS' (UNSLOTH_V31_REVISION): (repository, commit) -> name -> (bytes, sha256); file_pin looks here first
 REV_PINS = {(UNSLOTH_REPO, UNSLOTH_V31_REVISION): {**UNSLOTH_V31_SHARDS, **UNSLOTH_Q4_V31_SHARDS}}
@@ -1301,7 +1303,7 @@ def run(cmd, cwd=None, env=None, check=True, quiet=False):
     acquisition.require("an install or build step (" + Path(str(cmd[0])).name + ")")
     if CONTROL:                                        # the app: only this Python running a bundled tool (or strata-hy4/strata-inkling/strata-ling32/strata-glimmer --export-tokenizer)
         argv = [str(c) for c in cmd]
-        hy4_tok = len(argv) >= 2 and Path(argv[0]).name.lower() in ("strata-hy4", "strata-hy4.exe", "strata-inkling", "strata-inkling.exe", "strata-ling32", "strata-ling32.exe", "strata-glimmer", "strata-glimmer.exe") and argv[1] == "--export-tokenizer"
+        hy4_tok = len(argv) >= 2 and Path(argv[0]).name.lower() in ("strata-hy4", "strata-hy4.exe", "strata-inkling", "strata-inkling.exe", "strata-ling32", "strata-ling32.exe", "strata-glimmer", "strata-glimmer.exe", "strata-flint", "strata-flint.exe") and argv[1] == "--export-tokenizer"
         if not hy4_tok and (len(argv) < 2 or os.path.normcase(argv[0]) != os.path.normcase(sys.executable) or argv[1] == "-m" or
                 Path(argv[1]).resolve().parent not in ((ROOT / "tools").resolve(), (engine_src() / "metal" / "tools").resolve())):
             raise acquisition.AcquisitionRefused("the desktop app's installer only runs its bundled preparation tools; "
@@ -8715,7 +8717,7 @@ def choices_from_config(cfg_path: Path) -> dict:
     tag = cfg_path.stem[len("strata-"):]
     if custom_models.is_custom_cfg(cfg):               # a custom build is read as the published size it is run as (base_family, base_model), whatever its own tag says
         tag = custom_models.FAMILY_TAGS.get(cfg["base_family"], "") + str(cfg.get("base_model") or "")
-    special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}
+    special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES, **FLINT_FAMILIES}
     own = next((f for f, d in special_fams.items() if tag.startswith(d["tag"])), None)
     if own is not None:                                # Qwen3.6 / Hy4-Flash / Inkling-2-Mini: own sizes; no Flash-Next KV / projection settings
         d = special_fams[own]
@@ -8758,7 +8760,7 @@ def choices_from_config(cfg_path: Path) -> dict:
 
 def calibration_targets(have: list, model: str | None, family: str | None) -> list:
     """#2036: the installed configs `--calibrate --model X` (and/or --family) means; every config with neither."""
-    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(NEMOCHONK_FAMILIES) | set(QWEN4_FAMILIES) | set(GLIMMER_FAMILIES) | set(DSV41_FAMILIES)
+    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(NEMOCHONK_FAMILIES) | set(QWEN4_FAMILIES) | set(GLIMMER_FAMILIES) | set(DSV41_FAMILIES) | set(FLINT_FAMILIES)
     have = [c for c in have if not config_is_custom(c)]      # a custom build is the person's own files: calibration would rewrite the settings of the official size it is run as
     if not (model or family):
         return [c for c in have if choices_from_config(c)["family"] not in skip]
@@ -9451,7 +9453,7 @@ def refresh_untouched_config(cfg_path: Path, cfg: dict, a=None) -> bool:
     if vision in ("yes", "no", "none", "gpu", "cpu"):
         cmd += ["--vision", "no" if vision == "none" else str(vision)]
     vis_mode = cfg.get("dsv41_vision_device") or cfg.get("glimmer_vision_device") or cfg.get("nemochonk_vision_device") or cfg.get("vision_device")
-    if vis_mode in ("cpu", "gpu") and ch.get("family") in (*NEMOCHONK_FAMILIES, *GLIMMER_FAMILIES, *DSV41_FAMILIES):
+    if vis_mode in ("cpu", "gpu") and ch.get("family") in (*NEMOCHONK_FAMILIES, *GLIMMER_FAMILIES, *DSV41_FAMILIES, *FLINT_FAMILIES):
         cmd += ["--vision-mode", str(vis_mode)]
     if ch.get("host"):
         cmd += ["--host", str(ch["host"])]
@@ -10698,10 +10700,14 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     """Compile a shape engine (`hy4` -> `strata-hy4`, `inkling2` -> `strata-inkling`) locally from `engine/` when `--build` is passed (#6588).
     Returns the installed engine directory containing the built executable + `BUILD.json`, or None if unsupported."""
     from strata_control import shape_engine
-    if shape not in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE):
+    if shape not in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, shape_engine.FLINT_SHAPE):
         return None
     src = engine_src()
-    if not (src / "CMakeLists.txt").is_file():
+    flint_src = src / "src" / "flint"
+    if shape == shape_engine.FLINT_SHAPE:
+        if not (flint_src / "CMakeLists.txt").is_file():
+            fail(f"cannot compile {shape} locally: engine source not found at {flint_src}")
+    elif not (src / "CMakeLists.txt").is_file():
         fail(f"cannot compile {shape} locally: engine source not found at {src}")
     exe_name = shape_engine.exe_name(shape)
     out_dir = home() / f"engine-{shape}"
@@ -10714,7 +10720,15 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
     if ninja:
         cfg_cmd += ["-G", "Ninja"]
-    if shape == shape_engine.HY4_SHAPE:
+    if shape == shape_engine.FLINT_SHAPE:
+        if hip:
+            fail("Recursive Flint has no AMD (HIP) engine in this release", "use an NVIDIA CUDA PC")
+        cfg_cmd = [cmake, "-S", str(flint_src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", "-DSTRATA_BUILD_FLINT_TESTS=OFF"]
+        if ninja:
+            cfg_cmd += ["-G", "Ninja"]
+        cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+        target = "strata-flint"
+    elif shape == shape_engine.HY4_SHAPE:
         cfg_cmd += ["-DSTRATA_BUILD_HY4=ON", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
         if hip:
             cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
@@ -10740,7 +10754,8 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     built = None
     for cand in (build_dir / exe_name, build_dir / "Release" / exe_name,
                  build_dir / "src" / "inkling2" / exe_name, build_dir / "src" / "inkling2" / "Release" / exe_name,
-                 build_dir / "src" / "ling32" / exe_name, build_dir / "src" / "ling32" / "Release" / exe_name):
+                 build_dir / "src" / "ling32" / exe_name, build_dir / "src" / "ling32" / "Release" / exe_name,
+                 flint_src / exe_name, flint_src / "Release" / exe_name):
         if cand.is_file():
             built = cand
             break
@@ -10754,6 +10769,22 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
             "source": "local", "shape": shape, "entrypoint": exe_name}
     (out_dir / "BUILD.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     ok(f"built {target} locally: {dst}")
+    if shape == shape_engine.FLINT_SHAPE:
+        # Make the locally built Flint engine a real shape component too, so later `strata launch --family flint`
+        # finds it without a release package in the feed (the feed of this version has no strata-flint entry yet).
+        try:
+            _tools = str(ROOT / "tools" / "packaging")
+            if _tools not in sys.path:
+                sys.path.insert(0, _tools)
+            import package_engine as _pe
+            _plat = __import__("strata_control.components", fromlist=["host_platform"]).host_platform()
+            _archs = tuple(f"sm_{a}" for a in local_build_archs(gpu.get("archs", [gpu.get("arch", "86")]), gpus()))
+            _out = shape_engine.engine_dir(shape_engine.root(shape))
+            _pkg = _pe.build(out_dir, "cuda", "0.1.92", _plat, _out, entry=exe_name, archs=_archs,
+                             build_id="local-flint-0.1.92", shape=shape, check_reader=False)
+            ok(f"installed as {shape_engine.component_id(shape)} component: {_pkg}")
+        except Exception as _exc:                          # noqa: BLE001 - the local build itself still works
+            warn(f"the local engine could not be registered as a component ({_exc})")
     return out_dir
 
 
@@ -10764,7 +10795,7 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     llama = llama_cpp_if_here()
     if getattr(a, "build", False) and not CONTROL:
         from strata_control import shape_engine
-        if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE):
+        if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, shape_engine.FLINT_SHAPE):
             eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False))
             if eng is not None:
                 exe_path = eng / shape_engine.exe_name(shape)
@@ -16185,6 +16216,22 @@ GLIMMER_FAMILIES = {
     }
 }
 
+FLINT_FAMILIES = {
+    flint_family.FAMILY: {
+        "title": flint_family.TITLE,
+        "by": flint_family.BY,
+        "tag": flint_family.TAG,
+        "name": flint_family.FAMILY,
+        "arch": flint_family.ARCH,
+        "flint": True,
+        "about": "Recursive Flint / Flint v1.1 39.8B-A2.5B MoE for coding agents (49 layers, 256 experts top-6, 2 shared experts, 262K context): "
+                 "Unsloth UD / Q8_0 / BF16 GGUF packs",
+        "license": flint_family.LICENSE_NOTE,
+        "models": {b: {"about": flint_family.BUILD_ABOUT[b], "ram_gb": flint_fit.MIN_RAM_GIB, "format": "gguf",
+                       "credit": flint_family.BUILD_CREDIT.get(b)} for b in flint_family.BUILDS},
+    }
+}
+
 DSV41_FAMILIES = {
     dsv41_family.FAMILY: {
         "title": dsv41_family.TITLE,
@@ -16653,6 +16700,218 @@ def install_glimmer(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted
     say("All set.")
     say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (any API key; model name: {glimmer_family.ARCH})")
     return 0
+
+
+def flint_folder(a) -> Path:
+    """Where Recursive Flint files live: --gguf-dir, else <models>/flint."""
+    if getattr(a, "gguf_dir", None):
+        p = Path(a.gguf_dir)
+        return p.parent if p.is_file() else p
+    return Path(getattr(a, "models_dir", None) or (home() / "models")) / flint_family.FAMILY
+
+
+def flint_offered(a=None) -> bool:
+    try:
+        asked = getattr(a, "backend", None) if a is not None else None
+        backend = {"nvidia": "cuda", "amd": "hip", "intel": "sycl"}.get(str(asked or ""), asked) if asked not in (None, "auto") else None
+        if not (flint_family.backend_shipped(backend) if backend else any(flint_family.backend_shipped(b) for b in flint_family.BACKENDS)):
+            return False
+        return flint_family.shown(folder=flint_folder(a) if a is not None else None)
+    except Exception:                                  # noqa: BLE001
+        return False
+
+
+def flint_have(a, dst: Path) -> bool:
+    if not dst.is_file():
+        return False
+    if done(dst) or bool(getattr(a, "gguf_dir", None)):
+        return True
+    size = flint_family.size_of(dst.relative_to(flint_folder(a)).as_posix() if dst.is_relative_to(flint_folder(a)) else dst.name)
+    return bool(size and dst.stat().st_size == size and not dst.with_name(dst.name + ".part").exists())
+
+
+def flint_fetch(a, filename: str, folder: Path, own: bool) -> Path:
+    dst = folder / filename
+    if flint_have(a, dst):
+        ok(f"{filename} already downloaded")
+        return dst
+    if own:
+        fail(f"{dst} is missing", f"put {filename} in {dst.parent}, or drop --gguf-dir to download it")
+    urls = flint_family.urls_for(filename)
+    if not urls:
+        fail(f"no download source for {filename} is configured", f"put the file in {dst.parent} or set {flint_family.SOURCE_ENV}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    pin = flint_family.pin_of(filename)
+    download(urls[0], dst, filename, expect=pin)
+    if pin is not None:
+        verify_sha256(dst, pin[0], pin[1], own=own)
+    return dst
+
+
+def install_flint(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+    """Steps 2-7 for Recursive Flint / Flint v1.1 (FLINT_FAMILIES, shape `flint`, `strata-flint`)."""
+    fdef = FLINT_FAMILIES[family]
+    say()
+    say(f"  {fdef['title']} - {fdef['by']}: {fdef['about']}")
+    ok(f"model: {fdef['title']}")
+    say(f"  Its license: {fdef['license']}")
+    backend = flint_family.backend_of(hip=bool(hip), darwin=sys.platform == "darwin", sycl=getattr(a, "backend", None) == "sycl")
+    if not flint_family.backend_shipped(backend):
+        fail(flint_family.not_shipped_words(backend), "choose another model or an NVIDIA CUDA PC")
+    g = gpu or {}
+    is_uma = bool(g.get("uma") or g.get("unified_gb"))
+    vram_gb = float(g.get("unified_gb") or g.get("vram_gb") or 0.0)
+    ram_gib = float(ram or 32.0)
+    sm_major = 86
+    try:
+        arch_s = str(g.get("arch") or "").replace("sm_", "")
+        if arch_s.isdigit():
+            sm_major = int(arch_s) // 10 if int(arch_s) >= 50 else int(arch_s)
+    except (TypeError, ValueError):
+        pass
+    n_gpus = 2 if (isinstance(multi, (list, tuple)) and len(multi) >= 2) else 1
+    folder = flint_folder(a)
+    own = bool(getattr(a, "gguf_dir", None))
+    local = flint_family.local_model_in(a.gguf_dir, a.model) if own else None
+    if own and local is None:
+        fail(f"no Flint GGUF file was found in {a.gguf_dir}", "name the target .gguf file or folder")
+    resolved_model = (flint_family.build_of_file(local) if local is not None else None) or flint_family.resolve_build(a.model)
+    if a.model and resolved_model is None:
+        fail(f"{fdef['title']} has no {a.model} model file", "choose: " + ", ".join(flint_family.BUILDS))
+    rec_model = flint_fit.recommend(vram_gb, ram_gib, is_uma=is_uma, sm_major=sm_major, gpus=n_gpus)
+    if resolved_model:
+        model = resolved_model
+    elif a.yes or own:
+        model = rec_model
+    else:
+        say()
+        say("  Quants (Unsloth UD / Q8_0 / BF16 GGUFs):")
+        menu = list(flint_family.BUILDS)
+        magenta, reset = menu_colour("35")
+        for i, b in enumerate(menu, 1):
+            row = flint_fit.fit_row(b, vram_gb, ram_gib, is_uma=is_uma, sm_major=sm_major, gpus=n_gpus, backend=backend)
+            dl_gb = sum((flint_family.size_of(n) or 0) for n in flint_family.files_of(b)) / 1e9
+            fit_tag = "may run slower" if not row["feasible"] else "fits"
+            rec_tag = "   (recommended)" if b == rec_model else ""
+            say(f"  {i}) {magenta}{b:15s}{reset} {flint_family.BUILD_ABOUT[b]}; download {dl_gb:.1f} GB   <- {fit_tag}{rec_tag}")
+        rec_idx = str(menu.index(rec_model) + 1) if rec_model in menu else "1"
+        model = menu[int(ask("Which size?", [str(i) for i in range(1, len(menu) + 1)], rec_idx, a.yes)) - 1]
+    ok(f"size: {model}" + ("" if (a.model or local is not None) else "   (chosen for this PC)"))
+    tag = run_tag(a, family, fdef, model)
+    cap = flint_fit.max_context_for(vram_gb, gpus=1)
+    ctxs = [c for c in flint_family.CONTEXTS if c <= cap]
+    default_ctx = max([c for c in ctxs if c <= flint_family.DEFAULT_CONTEXT] or [ctxs[0]])
+    ctx = a.context or default_ctx
+    if a.context and int(a.context) > cap:
+        warn(f"context {a.context} exceeds this card's KV cache room ({cap}); using {cap}")
+        ctx = cap
+    if not a.context and not a.yes:
+        say()
+        say(f"  Context length = how much text the model can see at once (the KV cache lives in the card; {default_ctx // 1024}K by default):")
+        for i, c in enumerate(ctxs, 1):
+            label = f"{c // 1048576}M" if c >= 1048576 and c % 1048576 == 0 else f"{c // 1024}K"
+            say(f"  {i}) {label} tokens" + ("   (recommended)" if c == default_ctx else ""))
+        ctx = ctxs[int(ask("Context?", [str(i) for i in range(1, len(ctxs) + 1)], str(ctxs.index(default_ctx) + 1), a.yes)) - 1]
+    ok(f"context: {ctx} tokens")
+    kv_word = str(getattr(a, "kv", None) or flint_family.DEFAULT_KV).lower()
+    if kv_word not in flint_family.KV_FORMATS:
+        kv_word = flint_family.DEFAULT_KV
+    pl = flint_fit.plan(vram_gb, ram_gib, build=model, context=ctx, parallel=1, is_uma=is_uma, sm_major=sm_major, gpus=n_gpus, kv=kv_word)
+    say(f"  memory plan: {pl.note}")
+
+    step(3, "Python packages")
+    pip_install(runtime_packages(), "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
+
+    step(4, "the Flint engine")
+    SHAPE_ENGINE.clear()
+    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = flint_family.SHAPE, fdef["title"]
+    _llama, eng, meta, lib_dirs, gpu, _vision = engine_step(a, gpu, hip, amd, cuda_tk, "none")
+    engine_program = None if meta.get("component") == "missing" else (Path(eng) / flint_family.EXE)
+    if engine_program is not None:
+        ok(f"engine: {engine_program}")
+
+    step(5, f"downloading {fdef['title']} {model}")
+    if local is not None:
+        path = local
+    else:
+        path = flint_fetch(a, flint_family.files_of(model)[0], folder, own)
+        for extra in flint_family.files_of(model)[1:]:
+            flint_fetch(a, extra, folder, own)
+    ok(f"model file: {path}")
+
+    step(6, "preparing the model for Strata")
+    data, _ = data_folder_for(a)
+    tokdir = data / "packs" / tag.lower() / "tokenizer"
+    tokdir.mkdir(parents=True, exist_ok=True)
+    if not (tokdir / "vocab.json").is_file() and path.is_file():
+        try:
+            _tools = str(ROOT / "tools")
+            if _tools not in sys.path:
+                sys.path.insert(0, _tools)
+            import strata_tokenizer as _st_tok
+            _st_tok.extract_dir(path, tokdir)
+        except Exception as _exc:                       # noqa: BLE001
+            warn(f"the tokenizer could not be exported from the GGUF ({_exc})")
+    ok(f"tokenizer: {tokdir}")
+
+    step(7, "writing the start script")
+    args = flint_fit.launch_plan(path, vram_gb, ram_gib, build=model, context=ctx, parallel=1, is_uma=is_uma, sm_major=sm_major, gpus=n_gpus, kv=kv_word, data_dir=data)
+    cfg = {
+        "exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(tokdir),
+        "model_name": f"{flint_family.TAG}{model.lower()}", "arch": fdef["arch"],
+        "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs,
+        "port": port, "drafting": "off", "family": family,
+        "sampling": dict(flint_family.SAMPLING_DEFAULTS),
+    }
+    if own:
+        cfg["own_gguf_dir"] = str(folder)
+    if backend != "cuda":
+        cfg["backend"] = backend
+    if gpu.get("count", 1) > 1 or a.gpu is not None:
+        cfg["gpu"] = gpu["index"]
+        cfg["gpus_asked"] = True
+    if getattr(a, "host", None):
+        cfg["host"] = a.host
+    if getattr(a, "api_key", None):
+        cfg["api_key"] = a.api_key
+    if getattr(a, "browser", None) is not None:
+        cfg["open_browser"] = a.browser
+    cfg_path = home() / f"strata-{tag.lower()}.json"
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a))
+    script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
+    ok(f"start script: {script.name}")
+    say()
+    say("All set.")
+    say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (any API key; model name: {flint_family.ARCH})")
+    return 0
+
+
+def mac_flint_setup(a) -> int:
+    """Recursive Flint / Flint v1.1 on a Mac: no Metal engine yet, so install_flint refuses with the plain sentence."""
+    from strata_control import mac_fit as MF
+    say("Strata - Recursive Flint / Flint v1.1 on a Mac (Apple Silicon)")
+    step(1, "checking your Mac")
+    info = MF.mac_info()
+    ram = float(info["ram_gb"] or ram_gb())
+    ok(f"{info['chip']}, {ram:.0f} GB unified memory, macOS {info['macos'] or '?'}")
+    gpu = {"index": 0, "name": info["chip"], "vendor": "apple", "vram_gb": 0.0, "unified_gb": ram, "uma": True, "count": 1}
+    return install_flint(a, a.family or flint_family.FAMILY, gpu, False, False, None, False, a.port or 8080, ram, None)
+
+
+def flint_intel_setup(a, intel) -> int:
+    """Recursive Flint / Flint v1.1 on an Intel Arc card: no SYCL engine shipped, so install_flint refuses with the plain sentence."""
+    say("Strata: Recursive Flint v1.1 on an Intel Arc card (SYCL engine strata-flint)")
+    step(1, "checking this computer")
+    if not intel:
+        fail("no Intel Arc card Strata can use was found in this computer", "an Arc card with its own memory (A-series or B-series, 8 GB or more is best) and its graphics driver")
+    sel = _select_sycl_cards(a, intel)
+    main_gpu = {**sel[-1], "count": len(intel)}
+    ok("Intel Arc: " + ", ".join(f"{c['name']} ({float(c['vram_gb']):.0f} GB)" for c in sel))
+    a.backend = "sycl"
+    data, _elsewhere = data_folder_for(a)
+    if getattr(a, "models_dir", None) is None:
+        a.models_dir = str(data / "models")
+    return install_flint(a, a.family or flint_family.FAMILY, main_gpu, False, [], None, sel if len(sel) > 1 else [], a.port or 8080, ram_gb(), None)
 
 
 def mac_glimmer_setup(a) -> int:
@@ -17251,25 +17510,27 @@ def main() -> int:
     _nemo_ask = _peek("--family") in NEMOCHONK_FAMILIES                # (Ultra / Compact are Qwen4-35B-A3B sizes too: NemoChonk is asked for by --family only)
     _q4_ask = _peek("--family") in QWEN4_FAMILIES or bool(_peek("--model") and model_alias(_peek("--model")) in qwen4_family.BUILDS)      # (UD-Q4_K_XL alone is Unsloth's Flash-Next size: the fourth Qwen4 build needs --family)
     _dsv41_ask = _peek("--family") in DSV41_FAMILIES or bool(_peek("--model") and dsv41_family.resolve_build(_peek("--model")) in dsv41_family.BUILDS)
+    _flint_ask = _peek("--family") in FLINT_FAMILIES       # Recursive Flint is asked for by --family only (UD-Q4_K_XL is also Unsloth's Flash-Next size)
     _ink_ask = _ink_ask or _q4_ask                    # Qwen4-35B-A3B goes on below like Inkling-2-Mini (its own Mac path, mac_qwen4_setup)
-    _ling_ask = _ling_ask or _nemo_ask or _dsv41_ask  # NemoChonk & DeepSeek-V4.1-Flash-1214 go on below like Ling-3.2-Air (their own Mac paths)
+    _ling_ask = _ling_ask or _nemo_ask or _dsv41_ask or _flint_ask  # NemoChonk, DeepSeek-V4.1-Flash-1214 & Recursive Flint go on below like Ling-3.2-Air (their own Mac paths)
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
-    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}) \
+    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES, **FLINT_FAMILIES}) \
             or (_peek("--model") and not _peek("--family") and model_alias(_peek("--model")) not in MODELS
-                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}.values())):
+                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES, **FLINT_FAMILIES}.values())):
         feed_models_setup(_peek("--feed"))             # a name the built-in tables do not know may be a model of the signed feed
         if _peek("--family") in FEED_UNAVAILABLE:
             fail(f"{FEED_UNAVAILABLE[_peek('--family')]['title']} is {FEED_UNAVAILABLE[_peek('--family')]['reason']}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(NEMOCHONK_FAMILIES) + list(QWEN4_FAMILIES) + list(GLIMMER_FAMILIES) + list(DSV41_FAMILIES),
+    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(NEMOCHONK_FAMILIES) + list(QWEN4_FAMILIES) + list(GLIMMER_FAMILIES) + list(DSV41_FAMILIES) + list(FLINT_FAMILIES),
                     help="nemochonk = Mistral 5 Nano NemoChonk-Nano-95B-A7B (Ultra / Compact; --tier, --effort, --kv, --parallel), qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen36 = Qwen3.6-35B-A3B (pictures with --vision, "
                          "several requests at once with --parallel; docs/QWEN36.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
                          "inkling-2-mini = Thinking Machines Inkling-2-Mini (SQ-20 / SQ-15 / SQ-10 / GSQ-RCO-IQ3_S / UD-Q4_K_XL), "
                          "ling-3.2-air = inclusionAI Ling-3.2-Air (SQ-96; --tier, --thinking), "
                          "qwen4-35b-a3b = Qwen Qwen4-35B-A3B (Compact / Balanced / Ultra; --ple, --thinking), "
                          "glimmer = Meta Muse-Glimmer 1.5 30B (GSQ-RCO-IQ2_XS..IQ3_S / NVFP4 / UD-Q4_K_XL..Q8_0 / INT4-Q4_K), "
-                         "deepseek41 = DeepSeek-V4.1-Flash-1214 (GSQ-RCO-IQ1_S..IQ2_XXS 5-shard GGUF + Engram + DSpark-3 + Vision)")
+                         "deepseek41 = DeepSeek-V4.1-Flash-1214 (GSQ-RCO-IQ1_S..IQ2_XXS 5-shard GGUF + Engram + DSpark-3 + Vision), "
+                         "flint = Recursive Flint / Flint v1.1 (UD-IQ1_M..UD-Q6_K_XL / Q8_0 / BF16 GGUF; text only, own strata-flint engine)")
     ap.add_argument("--model", type=model_alias, choices=list(dict.fromkeys([*MODELS, *(m for f in PREVIEW_FAMILIES.values()
                                                                        for m in f["models"]), *(m for f in HY4_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in INKLING_FAMILIES.values() for m in sizes_of_family(f)),
@@ -17277,6 +17538,7 @@ def main() -> int:
                                                                        *(m for f in NEMOCHONK_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in QWEN4_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in GLIMMER_FAMILIES.values() for m in sizes_of_family(f)),
+                                                                       *(m for f in FLINT_FAMILIES.values() for m in sizes_of_family(f)),
                                                                        *(m for f in DSV41_FAMILIES.values() for m in sizes_of_family(f))])))
     ap.add_argument("--context", type=int)
     ap.add_argument("--rope-scaling", choices=["none", "linear", "yarn"],
@@ -17509,8 +17771,8 @@ def main() -> int:
     if getattr(a, "dsv41_package", None):              # DeepSeek's engine package: no longer offered (strata_control/retired.py)
         say("  " + retired.NOT_OFFERED)
         return 2
-    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in NEMOCHONK_FAMILIES and a.family not in QWEN4_FAMILIES and a.family not in GLIMMER_FAMILIES and a.family not in DSV41_FAMILIES:
-        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}.items()
+    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in NEMOCHONK_FAMILIES and a.family not in QWEN4_FAMILIES and a.family not in GLIMMER_FAMILIES and a.family not in DSV41_FAMILIES and a.family not in FLINT_FAMILIES:
+        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES, **FLINT_FAMILIES}.items()
                                                               if a.model in sizes_of_family(d)))
     if a.set_source:                                   # the Download source setting: kept beside settings.json (source_home(), tools/download_source.py); nothing is downloaded
         path = download_source.save(source_home(), a.set_source)
@@ -17541,6 +17803,8 @@ def main() -> int:
             return mac_glimmer_setup(a)
         if a.family in DSV41_FAMILIES or (not a.family and a.model in dsv41_family.BUILDS):
             return mac_dsv41_setup(a)
+        if a.family in FLINT_FAMILIES:
+            return mac_flint_setup(a)
         if a.family in QWEN4_FAMILIES or (not a.family and a.model in qwen4_family.BUILDS):
             return mac_qwen4_setup(a)
         if CONTROL:           # the app on a Mac: model files only; the Metal engine is a component
@@ -17561,6 +17825,10 @@ def main() -> int:
         intel = ling32_intel_cards()
         if a.backend == "sycl" or (intel and not any(gpu_problem(g) is None for g in gpus()) and not any(amd_problem(g) is None for g in amd_gpus())):
             return dsv41_intel_setup(a, intel)
+    if a.family in FLINT_FAMILIES and a.backend in (None, "sycl"):
+        intel = ling32_intel_cards()
+        if a.backend == "sycl" or (intel and not any(gpu_problem(g) is None for g in gpus()) and not any(amd_problem(g) is None for g in amd_gpus())):
+            return flint_intel_setup(a, intel)
     if a.family in QWEN4_FAMILIES and a.backend in (None, "sycl"):
         intel = ling32_intel_cards()
         if a.backend == "sycl" or (intel and not any(gpu_problem(g) is None for g in gpus()) and not any(amd_problem(g) is None for g in amd_gpus())):
@@ -17604,7 +17872,7 @@ def main() -> int:
             a.gpus = ",".join(str(i) for i in order)
         else:
             a.gpu = order[0]
-    _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}
+    _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES, **FLINT_FAMILIES}
     say("Strata - " + (_fams[a.family]["title"] if a.family in _fams else "Qwen3.8-Flash-Next")
         + " on a normal PC (a GPU + system RAM + CPU)")
     have = installed_configs()
@@ -17956,9 +18224,10 @@ def main() -> int:
                 *(f for f in NEMOCHONK_FAMILIES if nemochonk_offered(a)),
                 *(f for f in QWEN4_FAMILIES if qwen4_offered(a)),
                 *(f for f in GLIMMER_FAMILIES if glimmer_offered(a)),
-                *(f for f in DSV41_FAMILIES if dsv41_offered(a))]
+                *(f for f in DSV41_FAMILIES if dsv41_offered(a)),
+                *(f for f in FLINT_FAMILIES if flint_offered(a))]
         for j, f in enumerate(rest, len(fams) + 1):    # families with an engine path of their own
-            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES}[f]
+            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES, **GLIMMER_FAMILIES, **DSV41_FAMILIES, **FLINT_FAMILIES}[f]
             say(f"  {j}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}   [new]" + (f"   ({FEED_UNAVAILABLE[f]['reason']})" if f in FEED_UNAVAILABLE else ""))
         for u in FEED_UNAVAILABLE.values():            # a feed model this engine does not run: said, never offered (unless the owner's rule allows it, above)
             if not u.get("allowed"):
@@ -17984,6 +18253,8 @@ def main() -> int:
         return install_glimmer(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in DSV41_FAMILIES:                       # DeepSeek-V4.1-Flash-1214: its own engine program (strata-dsv41), GSQ-RCO direct GGUF + Engram + DSpark-3 + Vision
         return install_dsv41(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+    if family in FLINT_FAMILIES:                       # Recursive Flint / Flint v1.1: its own engine program (strata-flint), Unsloth UD / Q8_0 / BF16 GGUFs
+        return install_flint(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     fam = FAMILIES[family]
     SHAPE_ENGINE.clear()
     if fam.get("shape"):                               # a feed model of its own shape: its own engine component (strata_control/shape_engine.py)

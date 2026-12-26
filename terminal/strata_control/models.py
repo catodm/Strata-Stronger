@@ -175,6 +175,8 @@ def context_flags(arch) -> tuple[str, ...]:
         return ("--ctx", "--max-context")          # both engines write --ctx (ncx for our packs, the PR #10138 engine for GGUF); --max-context is what an earlier build of this lane wrote
     if arch == "muse-glimmer":
         return ("--ctx", "--max-context", "--capacity")
+    if arch == "flint":
+        return ("--ctx",)
     if arch == "qwen4exp_q4_lite":
         return ("--max-ctx", "--max-context", "--ctx")
     return ("--max-context",)
@@ -1277,7 +1279,7 @@ def plan_import(raw_path: str) -> dict:
             observed_experts.update(inspected["expert_tensor_types"])
             observed_tensor_count += inspected["tensor_count_scanned"]
             observed_payload += int(inspected.get("payload_bytes_required") or 0)
-            if inspected["architecture"] is not None and inspected["architecture"] not in ("qwen4exp", "qwen35moe", "hy_v4_flash", "nemochonk", *INKLING_ARCHS):
+            if inspected["architecture"] is not None and inspected["architecture"] not in ("qwen4exp", "qwen35moe", "hy_v4_flash", "nemochonk", "flint", *INKLING_ARCHS):
                 issues.append(f"{item.name}: unsupported_architecture")
     q36_candidate = None
     inkling_candidate = None
@@ -1289,7 +1291,7 @@ def plan_import(raw_path: str) -> dict:
             q36_candidate = _qwen36_candidate(shards, issues, notes)       # #5869: Qwen3.6-35B-A3B, the files its engine loads
         elif arch in INKLING_ARCHS and not issues:
             inkling_candidate = _inkling_candidate(shards, total_bytes, observed_experts, observed_tensor_count, model_dir, notes)
-        elif arch not in ("qwen4exp", "hy_v4_flash", "nemochonk"):
+        elif arch not in ("qwen4exp", "hy_v4_flash", "nemochonk", "flint"):
             issues.append("unsupported_or_missing_architecture")
         if arch in INKLING_ARCHS:
             if metadata["tokenizer_model"] not in ("gpt2", "bpe", "tiktoken", None) or (
@@ -1352,6 +1354,12 @@ def plan_import(raw_path: str) -> dict:
             # On NVIDIA the files are fine, but this release starts them from the terminal only (the app has no install or load path for them yet).
             candidate["launch_only"] = True
             messages.append(f'Hy4-Flash GGUF runs from the terminal in this release: strata launch --family hy4-flash --model-path "{shards[0]}"')
+    if metadata is not None and metadata["architecture"] == "flint":
+        # Recursive Flint / Flint v1.1 GGUF (arch "flint"): its own engine, every tensor's quant read from the file.
+        from strata_control import flint_family as _flint
+        known = next((b for b in (_flint.build_of_file(item.name) for item in shards) if b), None)
+        candidate = {"family": _flint.FAMILY, "model": known or _flint.DEFAULT_BUILD, "basis": "flint_gguf",
+                     "official_file": bool(known)}
     if candidate is None and metadata is not None and not issues and metadata["architecture"] == "qwen4exp":
         candidate = _qwen4_published_gguf(shards, observed_tensor_count, observed_payload, observed_experts)
         if candidate is None:
@@ -1377,14 +1385,15 @@ def plan_import(raw_path: str) -> dict:
         candidate = None                                  # nothing is chosen for the person
     if candidate is None and not {"multiple_model_groups", "incomplete_or_invalid_shard_set", "hy4_flash_gguf_needs_nvidia", "hy4_flash_gguf_needs_cuda13", "nemochonk_gguf_unsupported"} & set(issues):
         issues.append("unrecognized_or_unsupported_model_variant")
-    elif candidate is not None and metadata is not None and candidate.get("basis") not in ("inkling2_gguf", "nemochonk_gguf"):
+    elif candidate is not None and metadata is not None and candidate.get("basis") not in ("inkling2_gguf", "nemochonk_gguf", "flint_gguf"):
         expected = set(candidate["expected_expert_types"] or ())
         if not observed_experts or observed_experts - expected:
             issues.append("missing_or_unexpected_expert_quantization")
     if candidate is not None:
         basis = candidate.get("basis")
         official = basis in ("known_shard_names_only", "header_size_and_tensors", "published_file_name") or \
-            (basis == "inkling2_gguf" and len(shards) == 1 and _official_inkling_gguf(shards[0].name, total_bytes))
+            (basis == "inkling2_gguf" and len(shards) == 1 and _official_inkling_gguf(shards[0].name, total_bytes)) or \
+            (basis == "flint_gguf" and bool(candidate.get("official_file")))
         stem = SHARD.sub(lambda m: m.group(1) + ".gguf", shards[0].name)
         _custom_candidate_info(candidate, official=official, kind="gguf",
                                suggestion=gguf_preflight.general_name(shards[0]) or re.sub(r"(?i)\.gguf\Z", "", stem))

@@ -21,6 +21,13 @@
   <a href="https://buymeacoffee.com/strataengine"><img src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?logo=buymeacoffee&logoColor=000" alt="Support Strata on Buy Me a Coffee"></a>
 </p>
 
+> **Strata-Stronger is an unofficial modified build of [Strata](https://github.com/Niko1221/Strata).**
+> This repository is not a Strata official branch, fork or pull request, and is not affiliated with or endorsed by the Strata project.
+> Strata is MIT licensed (see [LICENSE](LICENSE)); this build keeps that license and lists its changes in [MODIFICATIONS.md](MODIFICATIONS.md).
+>
+> **Strata-Stronger 是 [Strata](https://github.com/Niko1221/Strata) 的非官方魔改版本**，不是 Strata 官方分支、fork 或 PR，也与 Strata 项目无隶属或背书关系。
+> 本项目沿用 Strata 的 MIT 许可证（见 [LICENSE](LICENSE)），改动说明见 [MODIFICATIONS.md](MODIFICATIONS.md)。
+
 <p align="center"><sub><b>English</b> · <a href="docs/lang/README.zh-CN.md">简体中文</a> · <a href="docs/lang/README.ja.md">日本語</a> · <a href="docs/lang/README.de.md">Deutsch</a> · <a href="docs/lang/README.fr.md">Français</a> · <a href="docs/lang/README.es.md">Español</a> · <a href="docs/lang/README.pt-BR.md">Português</a> · <a href="docs/lang/README.pl.md">Polski</a></sub></p>
 
 **Free, open source, and yours to run.** Use Strata on your desktop or with your favorite coding tools. No account needed.
@@ -39,6 +46,19 @@ Built-in companions: **DSpark-3 MoE drafter** (7.92 GiB, adaptive on by default)
 Runs directly from GGUF on **12 GiB+ graphics cards** across NVIDIA, AMD, Intel Arc, and Apple Silicon with automatic RAM overflow and a hot-expert VRAM pool.
 
 [DeepSeek-V4.1-Flash-1214 model card](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) · [ISTA-DASLab GSQ-RCO GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF)
+
+</details>
+
+<details>
+<summary><img src="docs/media/models/recursive.svg" width="22" alt="" align="middle"> &nbsp;<b>Recursive Flint v1.1</b></summary>
+
+| Provider | Choices |
+| --- | --- |
+| **Unsloth** | UD-IQ1\_M (11.40 GB), UD-IQ2\_XXS (11.90 GB), UD-Q2\_K\_XL (13.61 GB), UD-IQ3\_XXS (14.58 GB), UD-Q3\_K\_XL (18.54 GB), UD-Q4\_K\_XL (25.11 GB), UD-Q5\_K\_XL (29.97 GB), UD-Q6\_K\_XL (36.37 GB), Q8\_0 (42.35 GB), BF16 (79.62 GB, 3 shards) |
+
+39.8 B-parameter Mixture-of-Experts model (about 2.5 B active), Apache-2.0. Runs directly from GGUF on NVIDIA CUDA cards (Windows and Linux): the card holds the conversation cache and working buffers while the weights stream from the file, with RAM overflow for the cache. Text only, one request at a time, 4K to 64K context; no draft layer in this release.
+
+[Model card](https://huggingface.co/RecursiveSI/flint-v1.1) · [Unsloth GGUF](https://huggingface.co/unsloth/flint-v1.1-GGUF) · [Engine guide](docs/FLINT.md)
 
 </details>
 

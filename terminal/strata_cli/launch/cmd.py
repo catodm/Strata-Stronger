@@ -380,7 +380,7 @@ def settings_from_args(a: argparse.Namespace, catalog=None) -> tuple[S.LaunchSet
         s.custom_label = custom.clean_label(a.custom_label) or None
         if not s.custom_label:
             raise ValueError("--custom-label needs a name to list your build under.")
-    elif a.family and (s.model or a.family in ("hy4-flash", "nemochonk", "glimmer", "deepseek41")):         # auto-recommend build when only --family is passed
+    elif a.family and (s.model or a.family in ("hy4-flash", "nemochonk", "glimmer", "deepseek41", "flint")):         # auto-recommend build when only --family is passed
         s.family = a.family
         if S.is_hy4_gguf(s) and not s.model:
             s.model = "Q4_K_M"
@@ -586,6 +586,11 @@ def apply_defaults(s: S.LaunchSettings, catalog) -> tuple[S.LaunchSettings, list
         cards = comp.usable_gpus
         is_uma = bool(hw.get("mac") or any(card.get("unified_gb") or card.get("uma") for card in cards))
         s.model = glimmer_fit.recommend(comp.main_vram_gb, comp.ram_gb or 32.0, is_uma=is_uma, gpus=2 if len(cards) >= 2 else 1)
+    if s.family == "flint" and not s.model and not s.model_path:
+        from strata_control import flint_fit
+        cards = comp.usable_gpus
+        is_uma = bool(hw.get("mac") or any(card.get("unified_gb") or card.get("uma") for card in cards))
+        s.model = flint_fit.recommend(comp.main_vram_gb, comp.ram_gb or 32.0, is_uma=is_uma, gpus=max(1, len(cards)))
     if s.family == "deepseek41" and not s.model and not s.model_path:
         from strata_control import dsv41_fit
         cards = comp.usable_gpus
@@ -671,6 +676,7 @@ def apply_defaults(s: S.LaunchSettings, catalog) -> tuple[S.LaunchSettings, list
     notices += S.check_parallel(s, vram_gb=vram, ram_gb=comp.ram_gb, vendor=comp.engine_vendor)
     notices += S.check_nemochonk(s, vram_gb=vram, ram_gb=comp.ram_gb, unified=S._cards_unified(comp.gpus, comp.engine_vendor), vendor=comp.engine_vendor, cards=comp.gpus)
     notices += S.check_glimmer(s, vram_gb=vram, ram_gb=comp.ram_gb, unified=bool(comp.usable_gpus and (comp.usable_gpus[0].get("unified_gb") or comp.usable_gpus[0].get("uma"))), vendor=comp.engine_vendor, cards=comp.gpus)
+    notices += S.check_flint(s, vram_gb=vram, ram_gb=comp.ram_gb, unified=bool(comp.usable_gpus and (comp.usable_gpus[0].get("unified_gb") or comp.usable_gpus[0].get("uma"))), vendor=comp.engine_vendor, cards=comp.gpus)
     notices += S.check_ling32(s, vram_gb=vram, ram_gb=comp.ram_gb, disk_free_gb=_disk_free(catalog), vendor=comp.engine_vendor, cards=comp.gpus)
     notices += S.check_qwen4(s, vram_gb=vram, ram_gb=comp.ram_gb, disk_free_gb=_disk_free(catalog), unified=bool(comp.usable_gpus and comp.usable_gpus[0].get("unified_gb")),
                              vendor=comp.engine_vendor, cards=comp.usable_gpus)

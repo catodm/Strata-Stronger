@@ -118,6 +118,8 @@ def _display_name(t: Target) -> str:
         return "Ling-3.2-Air (Strata, local)"
     if m.startswith("nemochonk"):
         return "NemoChonk-Nano-95B-A7B (Strata, local)"
+    if m.startswith(("flint-", "recursive-flint")):
+        return "flint"
     if m.startswith(("muse-glimmer", "glimmer")):
         return "Meta Muse-Glimmer 1.5 30B (Strata, local)"
     if m.startswith("qwen3.6") or m.startswith("qwen36"):

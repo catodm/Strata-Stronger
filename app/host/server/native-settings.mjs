@@ -68,7 +68,7 @@ const smallNvidia=gpus=>(gpus??[]).some(g=>{
 const radeon9000=gpus=>(gpus??[]).some(g=>(!g.vendor||g.vendor==='amd')&&(GFX12.test(String(g.arch??''))||(!g.arch&&RADEON_9000.test(String(g.name??'')))));
 export function speedSwitchApplies(id,{deepseek=false,backend=null,gpus=[],arch=null,vision=false}={}){
  if(deepseek)return false;                                              // a DeepSeek settings file (no longer run): no switch
- if(arch==='nemochonk'||arch==='muse-glimmer'||arch==='deepseek41'||arch==='hy4flash'||arch==='hy4-flash'||arch==='inkling2_loop'||arch==='ling32'||arch==='qwen4exp_q4_lite')return false;            // Native standalone engines read none of these Qwen environment switches
+ if(arch==='nemochonk'||arch==='muse-glimmer'||arch==='deepseek41'||arch==='flint'||arch==='hy4flash'||arch==='hy4-flash'||arch==='inkling2_loop'||arch==='ling32'||arch==='qwen4exp_q4_lite')return false;            // Native standalone engines read none of these Qwen environment switches
  if(id==='faster_long_prompts')return !arch&&(backend==='cuda'||backend==='hip');
  if(id==='faster_12gb_nvidia')return !arch&&backend==='cuda'&&smallNvidia(gpus);   // the engine's routing needs the Flash-Next shape (512 experts, top-10) and a CUDA build
  if(id==='route_tail_skip')return backend==='cuda'||(backend==='hip'&&radeon9000(gpus));   // the engine reads STRATA_ROUTE_TAIL_SKIP on CUDA and gfx1200/gfx1201 only

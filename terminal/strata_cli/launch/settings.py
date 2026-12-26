@@ -11,6 +11,7 @@ a value that cannot be run at all (a port that is not a number, an unknown acces
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import sys
 from pathlib import Path
@@ -395,7 +396,7 @@ def max_parallel(family: str | None, vendor: str | None = None) -> int:
     """The most slots the engine of this family really runs (one card)."""
     if family in ("inkling-2-mini", "glimmer"):
         return INKLING_MAX_PARALLEL
-    if family in ("hy4-flash", "ling-3.2-air", "nemochonk"):
+    if family in ("hy4-flash", "ling-3.2-air", "nemochonk", "flint"):
         return 1
     return QWEN_WINDOW.get(str(vendor or "").lower(), QWEN_WINDOW_OTHER)
 
@@ -523,6 +524,11 @@ def check_parallel(s: LaunchSettings, *, vram_gb: float | None, fitted: int | No
     if s.family == "glimmer":
         if int(s.parallel) > INKLING_MAX_PARALLEL:
             out.append(Notice("warn", f"Meta Muse-Glimmer 1.5 supports up to {INKLING_MAX_PARALLEL} parallel slots; --parallel {s.parallel} will be capped to {INKLING_MAX_PARALLEL}.", ""))
+        return out
+    if s.family == "flint":
+        if int(s.parallel) > 1:
+            out.append(Notice("warn", f"Recursive Flint v1.1 answers one request at a time, so --parallel {s.parallel} is not used.",
+                              "Other requests wait their turn."))
         return out
     if s.family == "qwen4-35b-a3b":
         return qwen4_parallel_notices(s, vram_gb=vram_gb, ram_gb=ram_gb, vendor=vendor)
@@ -652,6 +658,41 @@ def check_glimmer(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | N
         if not row["feasible"]:
             out.append(Notice("warn", f"Meta Muse-Glimmer 1.5 {build}: may exceed available VRAM + RAM.", "Try GSQ-RCO-IQ2_XS or a smaller context."))
     except Exception:                                         # noqa: BLE001
+        return out
+    return out
+
+
+def check_flint(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | None, unified: bool = False, vendor: str | None = None, cards=None) -> list[Notice]:
+    """Recursive Flint / Flint v1.1: backend availability, text-only, and where the cache and weights sit (never blocks)."""
+    out: list[Notice] = []
+    if s.family != "flint":
+        return out
+    try:
+        from strata_control import flint_family, flint_fit
+        backend = {"amd": "hip", "intel": "sycl", "apple": "metal"}.get(str(vendor or "").lower(), "cuda")
+        if not flint_family.backend_shipped(backend):
+            out.append(Notice("warn", flint_family.not_shipped_words(backend), "It will not start on this computer in this release."))
+        if s.vision in ("on", "gpu", "cpu", "yes"):
+            out.append(Notice("warn", "Recursive Flint v1.1 is a text-only model and cannot read pictures.", "It answers text only."))
+        build = flint_family.resolve_build(s.model) or flint_family.DEFAULT_BUILD
+        n_gpus = 2 if (cards and len([c for c in cards if c.get("usable", True)]) >= 2) else 1
+        row = flint_fit.fit_row(
+            build, float(vram_gb or 0.0), float(ram_gb or 32.0),
+            context=int(s.context or flint_family.DEFAULT_CONTEXT),
+            parallel=int(s.parallel or 1),
+            is_uma=bool(unified or backend == "metal"),
+            gpus=n_gpus, backend=backend,
+        )
+        if not row["feasible"]:
+            out.append(Notice("warn", f"Recursive Flint v1.1 {build}: the conversation cache at {context_label(int(row['context']))} does not fit in this computer's video memory and RAM.",
+                              "Try a shorter context, a smaller build or a card with more memory."))
+        elif row["mode"] == "hybrid_kv":
+            out.append(Notice("warn", f"Recursive Flint v1.1 {build}: part of the conversation cache at {context_label(int(row['context']))} is kept in RAM, so it may run slower.",
+                              "A shorter context or a card with more memory keeps the whole cache in video memory."))
+        if s.context and int(s.context) > int(row["context"]):
+            out.append(Notice("warn", f"{context_label(int(s.context))} is more than this card holds for Flint v1.1's conversation cache; setup uses {context_label(int(row['context']))}.",
+                              "Pick a shorter context or a card with more video memory."))
+    except Exception:                                         # noqa: BLE001 - a plan that cannot be worked out stays silent rather than wrong
         return out
     return out
 
@@ -881,6 +922,10 @@ def check_context(s: LaunchSettings, *, max_fit_tokens: int | None = None) -> li
     if is_hy4_gguf(s):
         if s.context and s.context > 131072:
             out.append(Notice("warn", f"{context_label(s.context)} is more than Hy4-Flash is set up for (128K).", ""))
+        return out
+    if s.family == "flint":
+        if s.context and s.context > 262144:
+            out.append(Notice("warn", f"{context_label(s.context)} is more than Flint v1.1's native 256K context.", ""))
         return out
     declared = trained_context(s)
     trained = declared if declared is not None else 262144        # a family with no declared maximum keeps the shared table's 256K rule

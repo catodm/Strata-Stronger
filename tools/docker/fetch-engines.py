@@ -162,6 +162,7 @@ def main() -> int:
         nc_pkg = pick_shape(feed, "nemochonk", flavor, pkg)        # NemoChonk-Nano-95B-A7B (strata-nemochonk), 0.2.36
         gl_pkg = pick_shape(feed, "glimmer", flavor, pkg)          # Muse-Glimmer 1.5 30B (strata-glimmer), 0.2.38
         ds_pkg = pick_shape(feed, "dsv41", flavor, pkg)            # DeepSeek-V4.1-Flash-1214 (strata-dsv41), 0.2.39
+        fl_pkg = pick_shape(feed, "flint", flavor, pkg)            # Recursive Flint / Flint v1.1 (strata-flint), CUDA only
         log(f"{flavor}: {pkg.label} ({pkg.url})")
         if hy4_pkg is not None:
             log(f"{flavor} [hy4]: {hy4_pkg.label} ({hy4_pkg.url})")
@@ -177,6 +178,8 @@ def main() -> int:
             log(f"{flavor} [glimmer]: {gl_pkg.label} ({gl_pkg.url})")
         if ds_pkg is not None:
             log(f"{flavor} [dsv41]: {ds_pkg.label} ({ds_pkg.url})")
+        if fl_pkg is not None:
+            log(f"{flavor} [flint]: {fl_pkg.label} ({fl_pkg.url})")
         if a.list:
             print(f"{flavor}\t{FLAVORS[flavor][2]}\t{pkg.url}\t{pkg.size}\t{pkg.sha256}")
             continue
@@ -189,8 +192,9 @@ def main() -> int:
         nc_folder = fetch_one(feed, nc_pkg, a.out, trusted, subdir="shapes/nemochonk") if nc_pkg is not None else ""
         gl_folder = fetch_one(feed, gl_pkg, a.out, trusted, subdir="shapes/glimmer") if gl_pkg is not None else ""
         ds_folder = fetch_one(feed, ds_pkg, a.out, trusted, subdir="shapes/dsv41") if ds_pkg is not None else ""
+        fl_folder = fetch_one(feed, fl_pkg, a.out, trusted, subdir="shapes/flint") if fl_pkg is not None else ""
         cols = [flavor, FLAVORS[flavor][2], str(folder)]
-        shape_cols = [hy4_folder, ink_folder, ling_folder, q4_folder, nc_folder, gl_folder, ds_folder]          # hy4, inkling2, ling32, q4_lite, nemochonk, glimmer, dsv41: a line stops after the last one it has
+        shape_cols = [hy4_folder, ink_folder, ling_folder, q4_folder, nc_folder, gl_folder, ds_folder, fl_folder]          # hy4, inkling2, ling32, q4_lite, nemochonk, glimmer, dsv41, flint: a line stops after the last one it has
         last = max((i for i, f in enumerate(shape_cols) if f), default=-1)
         cols.extend(str(f) for f in shape_cols[:last + 1])
         print("\t".join(cols), flush=True)

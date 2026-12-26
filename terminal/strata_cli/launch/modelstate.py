@@ -88,6 +88,8 @@ def resolved_drafting(drafting: str | None, family: str | None, *, model_name: s
     """The drafter a choice means for this family on this computer: ``dflash2`` | ``mtp`` | ``off`` (strata_control/drafting.py: Auto is DFlash2 where the engine
     has it). ``model_name`` / ``args`` / ``vram_mib``: the model's set and the card signals the start's decision reads (runner.auto_signals; the 12 GB card with
     IQ3_S is the MTP). Never raises; an unknown computer is the MTP."""
+    if family == "flint":
+        return "off"
     try:
         from strata_control import drafting as _d
         backend, archs = _d.hardware_for(engine_backend)   # #5109: the config's card family (runner.auto_signals), else detect_hardware()
@@ -99,7 +101,7 @@ def resolved_drafting(drafting: str | None, family: str | None, *, model_name: s
 def drafting_for_family(choice: str | None, family: str | None) -> str | None:
     """The Drafting choice to keep when the model changes to `family`: DFlash2/MTP/Off belong to Qwen3.8-Flash-Next (qwen, gyro, unsloth);
     native .strata models (Inkling-2-Mini, Hy4-Flash) keep 'off' or 'auto'; any other model (Coder, Swift, NVFP4) goes back to Auto (None)."""
-    if family in ("inkling-2-mini", "hy4-flash", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer"):
+    if family in ("inkling-2-mini", "hy4-flash", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer", "flint"):
         return choice if choice in ("auto", "off") else None
     from strata_control import drafting as _d
     return choice if (not family or family in _d.SUPPORTED_FAMILIES + _d.NAMED_ONLY_FAMILIES) else None
@@ -176,13 +178,13 @@ def assess(catalog, family: str | None, model: str | None, *, vision: str = "off
     row = (next((r for r in pool if custom_id and getattr(r, "custom", False) and r.id == custom_id), None)
            or next((r for r in pool if r.family == family and r.model == model and not getattr(r, "custom", False)), None))
     st.total_gb = float(row.download_gb) if row else 0.0
-    wants_pictures = vision not in ("off", "no") and (row is None or row.images)
+    wants_pictures = family != "flint" and vision not in ("off", "no") and (row is None or row.images)
     data = Path(data_dir) if data_dir else None
     if model_path:
         st.own_files = True
-        if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer"):
-            from strata_control import glimmer_family, hy4_family, inkling_family, ling32_family, nemochonk_family, qwen4_family
-            fam_mod = inkling_family if family == "inkling-2-mini" else ling32_family if family == "ling-3.2-air" else nemochonk_family if family == "nemochonk" else qwen4_family if family == "qwen4-35b-a3b" else glimmer_family if family == "glimmer" else hy4_family
+        if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer", "flint"):
+            from strata_control import flint_family, glimmer_family, hy4_family, inkling_family, ling32_family, nemochonk_family, qwen4_family
+            fam_mod = inkling_family if family == "inkling-2-mini" else ling32_family if family == "ling-3.2-air" else nemochonk_family if family == "nemochonk" else qwen4_family if family == "qwen4-35b-a3b" else glimmer_family if family == "glimmer" else flint_family if family == "flint" else hy4_family
             p = Path(model_path)
             own_dir = p if p.is_dir() else p.parent
             if wants_pictures and not reader_present(catalog, family, [data, *data_places(catalog, data)], own=own_dir):
@@ -290,6 +292,27 @@ def assess(catalog, family: str | None, model: str | None, *, vision: str = "off
     if family and model:
         base = data or Path(catalog.data_dir())
         folder = catalog.model_folder(base, family, model)
+        if family == "flint":
+            from strata_control import flint_family
+            got = missing = 0
+            for n in flint_family.files_of(model):
+                expected = flint_family.size_of(n) or 0
+                p = folder / n
+                part = folder / (n + ".part")
+                try:
+                    if p.is_file() and not part.exists() and p.stat().st_size == expected:
+                        got += expected
+                    elif part.is_file():
+                        got += min(part.stat().st_size, expected)
+                        missing += max(0, expected - part.stat().st_size)
+                    else:
+                        missing += expected
+                except OSError:
+                    missing += expected
+            st.on_disk_gb = got / 1e9
+            if missing > 0:
+                st.parts.append(Part("weights", "the model", round(missing / 1e9, 1)))
+            return st
         if family in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b"):
             from strata_control import hy4_family, inkling_family, ling32_family, nemochonk_family, qwen4_family
             fam_mod = inkling_family if family == "inkling-2-mini" else ling32_family if family == "ling-3.2-air" else nemochonk_family if family == "nemochonk" else qwen4_family if family == "qwen4-35b-a3b" else hy4_family

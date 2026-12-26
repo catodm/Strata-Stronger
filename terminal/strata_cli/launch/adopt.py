@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 SHARD = re.compile(r"^(?P<stem>.+)-(?P<i>\d{5})-of-(?P<n>\d{5})\.gguf$")
-FAMILIES = ("qwen", "swift", "coder", "gyro", "unsloth", "inkling-2-mini", "hy4-flash", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer", "deepseek41")      # the catalog offers Gyro-S / Gyro-M on an Arc card too (round 8, N11); Unsloth's sets since round 0214; Inkling-2-Mini & Hy4-Flash local .strata/.gguf/.safetensors since 0.2.20
+FAMILIES = ("qwen", "swift", "coder", "gyro", "unsloth", "inkling-2-mini", "hy4-flash", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer", "deepseek41", "flint")      # the catalog offers Gyro-S / Gyro-M on an Arc card too (round 8, N11); Unsloth's sets since round 0214; Inkling-2-Mini & Hy4-Flash local .strata/.gguf/.safetensors since 0.2.20
 _INKLING_AUX = re.compile(r"^(?:mmproj|dspark|imatrix|mtp[-_]).*\.gguf$", re.I)
 UNSUPPORTED = ("no nvidia gpu found", "no amd gpu", "nvidia gpu", "not supported", "cannot be used")
 
@@ -134,6 +134,10 @@ def model_files(folder: Path, family: str, family_def: dict | None = None) -> li
         from strata_control import dsv41_family
         target = Path(folder)
         found = dsv41_family.local_model_in(target)
+        return [found] if found is not None else []
+    if family == "flint":                                    # Recursive Flint / Flint v1.1: one GGUF (UD / Q8_0 / BF16 shard 1, or a third-party APEX GGUF)
+        from strata_control import flint_family
+        found = flint_family.local_model_in(folder)
         return [found] if found is not None else []
     if family == "ling-3.2-air":                             # Ling-3.2-Air: the one .strata (the Vision shard is not a model)
         target = Path(folder)
@@ -373,6 +377,26 @@ def plan(*, family: str, model: str, model_dir: Path, data_dir: Path, src: Path,
         if vis is not None and "--mmproj" in args:
             cfg[glimmer_family.VISION_CONFIG_KEY] = str(vis)
             cfg[glimmer_family.VISION_DEVICE_KEY] = glimmer_family.vision_device(vram_gb, unified=is_uma)
+        if backend:
+            cfg["backend"] = backend
+        return cfg, []
+    if family == "flint":
+        from strata_control import flint_family, flint_fit
+        shards = model_files(model_dir, family, family_def)
+        if not shards:
+            return None, ["no Recursive Flint GGUF file found in " + str(model_dir)]
+        native = shards[0]
+        build = flint_family.build_of_file(native) or flint_family.resolve_build(model) or flint_family.DEFAULT_BUILD
+        tag = (pack_name or (flint_family.TAG + build)).lower()
+        tokenizer = Path(data_dir) / "packs" / tag / "tokenizer"
+        is_uma = str(backend or "").lower() == "metal"
+        args = flint_fit.launch_plan(
+            native, float(vram_gb or 0.0), float(ram_gb or 32.0), build=build, context=context,
+            is_uma=is_uma, kv=kv if kv in flint_family.KV_FORMATS else None, data_dir=data_dir,
+        )
+        cfg = {"exe": f"component:{flint_family.COMPONENT}", "args": args, "cwd": str(src), "tokenizer": str(tokenizer),
+               "model_name": model_name, "arch": flint_family.ARCH, "log": str(log), "lib_dirs": [], "port": 8080,
+               "drafting": "off", "family": flint_family.FAMILY, "sampling": dict(flint_family.SAMPLING_DEFAULTS)}
         if backend:
             cfg["backend"] = backend
         return cfg, []

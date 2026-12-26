@@ -66,7 +66,8 @@ INSTALL_TESTS = ("tools/test_setup_qwen4.py", "tools/test_setup_qwen4_mac.py", "
                  "tests/terminal/test_intel_prepare.py", "tests/terminal/test_custom_models_0223.py")
 #: a ToolError the plan may raise for what a machine cannot do (never for a setting): matched against the message
 LEGIT_PLAN_REFUSALS = {
-    "mac-64gb": (r"does not fit this Mac",),
+    "mac-64gb": (r"does not fit this Mac", r"Coming in a later version"),
+    "amd-16gb": (r"Coming in a later version",),
     "intel-arc-16gb": (r"Intel Arc", r"Arc card", r"Coming in a later version"),     # NemoChonk (0.2.35): the model table does not offer it on an Arc card where no engine row ships (Linux); the plan says so in these words
 }
 #: families an Intel Arc plan must succeed for (the Arc engines of this release: strata_control/intel_app.py); a plan for each of them has to exist on the Arc profile
@@ -225,7 +226,7 @@ def stage_recorder(S) -> None:
     if ok_steps == len(recorded):
         line("recorder", True, f"all {len(recorded)} recorded install steps pass the app guard")
     # the engine programs' --export-tokenizer: the guard names the programs by file name; the families' own program names must be among them
-    for fam_mod, label in (("hy4_family", "Hy4-Flash"), ("ling32_family", "Ling-3.2-Air"), ("inkling_family", "Inkling-2-Mini"), ("glimmer_family", "Meta Muse-Glimmer 1.5")):
+    for fam_mod, label in (("hy4_family", "Hy4-Flash"), ("ling32_family", "Ling-3.2-Air"), ("inkling_family", "Inkling-2-Mini"), ("glimmer_family", "Meta Muse-Glimmer 1.5"), ("flint_family", "Recursive Flint v1.1")):
         mod = __import__("strata_control." + fam_mod, fromlist=["EXE"])
         guard.check([str(Path(tempfile.gettempdir()) / mod.EXE), "--export-tokenizer", "model.strata", "out"], "recorder", f" ({label} program {mod.EXE})")
     if not recorded_tokenizer:
@@ -281,16 +282,21 @@ def app_settings(family: str, md: dict, qwen4_family) -> dict:
     """Every setting the app can send for a model, by name: the value lists of the Models screen (app/host NativeModels.tsx, native-control.mjs installArgs)."""
     is_q4 = bool(md.get("qwen4"))
     is_glimmer = bool(md.get("glimmer"))
+    is_flint = bool(md.get("flint"))
     if is_q4:
         kv = sorted({w for words in qwen4_family.KV_CHOICES.values() for w in words})
     elif is_glimmer:
         from strata_control import glimmer_family
         kv = list(glimmer_family.KV_FORMATS)
+    elif is_flint:
+        from strata_control import flint_family
+        kv = list(flint_family.KV_FORMATS)
     else:
         kv = ["int8", "fp16", "q4_0", "k8v4"]
     effort = ["off", "low", "high", "xhigh"] if is_q4 else (["low", "medium", "high", "xhigh"] if is_glimmer else [])
+    contexts = ([4096, 8192, 16384, 32768, 65536] if is_flint else [8192, 65536, 131072, 262144, 524288, 1048576])
     return {"vision": ["yes", "no", "gpu", "cpu"], "kv": kv, "mtp": ["on", "off"], "drafter": ["mtp", "dflash2"], "low_ram": ["auto", "resident", "mmap"],
-            "context": [8192, 65536, 131072, 262144, 524288, 1048576], "backend": ["auto"], "tier": ["A", "B", "C"] if md.get("ling32") else [],
+            "context": contexts, "backend": ["auto"], "tier": ["A", "B", "C"] if md.get("ling32") else [],
             "loop": ["on", "off"] if is_q4 else [], "effort": effort, "ple": ["q4", "q8"] if is_q4 else []}
 
 

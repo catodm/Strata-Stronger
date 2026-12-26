@@ -43,6 +43,19 @@ Działa bezpośrednio z plików GGUF na **kartach graficznych od 12 GiB** (NVIDI
 </details>
 
 <details>
+<summary><img src="../media/models/recursive.svg" width="22" alt="" align="middle"> &nbsp;<b>Recursive Flint v1.1</b></summary>
+
+| Dostawca | Opcje |
+| --- | --- |
+| **Unsloth** | UD-IQ1\_M, UD-IQ2\_XXS, UD-Q2\_K\_XL, UD-IQ3\_XXS, UD-Q3\_K\_XL, UD-Q4\_K\_XL, UD-Q5\_K\_XL, UD-Q6\_K\_XL, Q8\_0, BF16 |
+
+Recursive Flint / Flint v1.1 to model Mixture-of-Experts z 39,8 B parametrami (około 2,5 B aktywnych, Apache-2.0). Działa bezpośrednio z GGUF na kartach NVIDIA CUDA (Windows i Linux): wagi są strumieniowane z pliku, karta przechowuje pamięć podręczną rozmowy i bufory robocze, a pamięć podręczna może przechodzić do RAM. Tylko tekst, jedno żądanie naraz, kontekst 4K do 64K; w tym wydaniu brak warstwy szkicu.
+
+[Model card](https://huggingface.co/RecursiveSI/flint-v1.1) · [Unsloth GGUF](https://huggingface.co/unsloth/flint-v1.1-GGUF) · [Engine guide](../FLINT.md)
+
+</details>
+
+<details>
 <summary><img src="../media/models/meta.svg" width="22" alt="" align="middle"> &nbsp;<b>Meta Muse-Glimmer 1.5 30B</b></summary>
 
 | Dostawca | Do wyboru |

@@ -1,6 +1,7 @@
 /** Prepared vision files stay in the source config; activation belongs to a loaded instance. */
 import { isNativeStrata, isNativeStrataFamily, nativeStrataVisionShard } from './native-strata.mjs';
 import { isQwen4, qwen4StandaloneHost, qwen4ModelArg, QWEN4_STRATA_VISION_BACKENDS } from './qwen4.mjs';
+import { isFlint } from './flint.mjs';
 
 /** A Qwen4 run on the program `strata` (the UD GGUF builds, a .strata tier on a Mac): the reader is the run config's "vision" section (strata-vision + the mmproj), not a `--vision <shard>` argument. */
 export const qwen4ReadsWithASection=config=>isQwen4(config)&&!qwen4StandaloneHost(qwen4ModelArg(config)??config?.model_name,config?.backend);
@@ -14,8 +15,8 @@ export function runtimeVision(config,requested){
   return {...config.vision,...(mode==='cpu'?{gpu:false}:mode==='gpu'?{gpu:true}:{})};
  }
  if(isNativeStrata(config)){   // Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air, Qwen4-35B-A3B and NemoChonk-Nano-95B-A7B pass `--vision <shard.strata>` in their args; there is no separate vision section
-  /* Qwen4: pictures asked for where the engine reads none (a .strata tier on NVIDIA / AMD, a GGUF without its reader) are a no-op, never a refusal: Control drops the flag at the start. The other native families need their shard. */
-  if(mode&&mode!=='no'&&!nativeStrataVisionShard(config)&&!isQwen4(config))throw new Error('Prepare this model’s vision files before enabling picture reading.');
+  /* Qwen4: pictures asked for where the engine reads none (a .strata tier on NVIDIA / AMD, a GGUF without its reader) are a no-op, never a refusal: Control drops the flag at the start. Recursive Flint reads text only: the same no-op. The other native families need their shard. */
+  if(mode&&mode!=='no'&&!nativeStrataVisionShard(config)&&!isQwen4(config)&&!isFlint(config))throw new Error('Prepare this model’s vision files before enabling picture reading.');
   return undefined;
  }
  if(mode==='no')return undefined;

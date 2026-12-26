@@ -1,0 +1,28 @@
+Recursive Flint / Flint v1.1 weights and GGUF packs (Apache License 2.0)
+=====================================================================
+
+Recursive Flint and Flint v1.1 are released by Recursive Superintelligence under the Apache License, Version 2.0:
+
+  https://huggingface.co/RecursiveSI/flint
+  https://huggingface.co/RecursiveSI/flint-v1.1
+
+The official GGUF packs used by Strata's installer are published by Unsloth under the same license:
+
+  https://huggingface.co/unsloth/flint-v1.1-GGUF
+  revision 3a53d35c54c9cc25c24d535df4d262e10ab04b33
+
+Builds: UD-IQ1_M, UD-IQ2_XXS, UD-Q2_K_XL, UD-IQ3_XXS, UD-Q3_K_XL, UD-Q4_K_XL,
+UD-Q5_K_XL, UD-Q6_K_XL, Q8_0 and BF16 (three shards). File sizes and the UD LFS etags are recorded in
+terminal/strata_control/flint_family.py.
+
+Third-party APEX quantizations listed in flint_family.py (not official Flint builds):
+  mudler/flint-APEX-GGUF (Flint 1.0 base), mudler/Flint-v1.1-APEX-GGUF (Flint v1.1 base),
+  mudler/Flint-v1.1-abliterated-APEX-GGUF (abliterated weights by orcarouter),
+  Myric/Flint-APEX-GGUF (Flint 1.0 base).
+Each entry carries its own repository, revision, credit and note. APEX was developed by the LocalAI
+project (mudler); see https://github.com/mudler/apex-quant.
+
+The model weights are not part of the Strata repository; they are downloaded separately under the
+license named above. The full license text is at https://www.apache.org/licenses/LICENSE-2.0.txt.
+This notice lists third-party works under their own licenses; it does not change the license of
+Strata, which is MIT.

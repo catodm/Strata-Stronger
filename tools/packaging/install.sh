@@ -17,7 +17,8 @@
 # <feed> is where the release folder is hosted: GitHub Releases of Niko1221/Strata (the "latest" release's files), built in as the default.
 # Set STRATA_FEED to another folder (a URL) to use that instead, for example a local test feed:  STRATA_FEED=http://127.0.0.1:8099 sh install.sh
 #
-# Settings (all optional): STRATA_FEED, STRATA_DATA_DIR (default ~/.local/share/strata), STRATA_BIN_DIR (default ~/.local/bin),
+# Settings (all optional): STRATA_FEED (URL, file:// URL or a local release folder), STRATA_SOURCE_DIR (install a local Strata source
+# checkout directly, offline), STRATA_DATA_DIR (default ~/.local/share/strata), STRATA_BIN_DIR (default ~/.local/bin),
 # STRATA_INSTALL_TEST_TRUST=1 (a test feed: also fetch <feed>/test-trust.json and trust only that key for the check in step 4).
 set -eu
 
@@ -47,6 +48,19 @@ main() {
   else
     die "neither curl nor wget is installed, so nothing can be downloaded. Install one (for example: sudo apt install curl) and run this again."
   fi
+  # STRATA_FEED may be a URL, a file:// URL or a local release folder: offline installs never open a network connection.
+  fetch_any() {
+    case "$1" in
+      http://*|https://*) fetch "$1" "$2" ;;
+      file://*)
+        src=${1#file://}
+        [ -f "$src" ] || return 1
+        cat "$src" > "$2" ;;
+      *)
+        [ -f "$1" ] || return 1
+        cat "$1" > "$2" ;;
+    esac
+  }
   if command -v sha256sum >/dev/null 2>&1; then
     sha() { sha256sum "$1" | cut -d' ' -f1; }
   elif command -v shasum >/dev/null 2>&1; then
@@ -119,6 +133,19 @@ main() {
   if [ -z "$gpu" ] && [ "$os" = Darwin ]; then
     gpu=$(system_profiler SPDisplaysDataType 2>/dev/null | sed -n 's/^ *Chipset Model: //p' | head -1 || true)
   fi
+  set_command_link() {
+    link="$BIN_DIR/strata"
+    if [ -e "$link" ] || [ -L "$link" ]; then
+      case "$(readlink "$link" 2>/dev/null || true)" in
+        */terminal/current/bin/strata) ;;
+        *) kept="$link.before-strata"; n=1
+           while [ -e "$kept" ] || [ -L "$kept" ]; do n=$((n + 1)); kept="$link.before-strata-$n"; done
+           mv "$link" "$kept" || die "$link is not Strata's and could not be moved aside. Move it yourself, or set STRATA_BIN_DIR to put Strata's link in another folder."
+           say "Note: $link was another program, not Strata's link. It is kept as $kept." ;;
+      esac
+    fi
+    ln -sfn "$DATA_DIR/terminal/current/bin/strata" "$link"
+  }
   say "Strata Terminal installer"
   say "  This computer: $os $arch ($platform)${gpu:+, graphics: $gpu}"
   if [ "$platform" = linux-aarch64 ]; then      # recommend, never force: the Terminal installs on any ARM Linux, its engine is for one machine
@@ -127,6 +154,39 @@ main() {
       *) say "  Note: Strata's engine for ARM Linux is built and tested on the NVIDIA DGX Spark (GB10) only. This computer reports ${gpu:-no NVIDIA graphics}: the Terminal installs, but 'strata launch' may find no engine for it." ;;
     esac
   fi
+  # ---- 1b. local source checkout: offline, no download, no signature check needed
+  if [ -n "${STRATA_SOURCE_DIR:-}" ]; then
+    src_root=${STRATA_SOURCE_DIR%/}
+    if [ -f "$src_root/terminal/strata.py" ]; then
+      src_terminal="$src_root/terminal"
+    elif [ -f "$src_root/strata.py" ]; then
+      src_terminal="$src_root"
+    else
+      die "STRATA_SOURCE_DIR ($STRATA_SOURCE_DIR) is not a Strata source checkout (no strata.py or terminal/strata.py). Nothing was installed."
+    fi
+    [ -f "$src_terminal/bin/strata" ] || die "the source checkout has no bin/strata launcher; nothing was installed."
+    if ! "$src_terminal/bin/strata" --version >/dev/null 2>&1; then
+      die "the Terminal in $src_terminal did not start (strata --version failed); nothing was installed."
+    fi
+    version=$("$src_terminal/bin/strata" --version 2>/dev/null | sed -n 's/^strata \([0-9][0-9A-Za-z._-]*\).*/\1/p' | head -1)
+    version=${version:-source}
+    say "  Local source: $src_terminal (strata $version)"
+    mkdir -p "$DATA_DIR/terminal" "$BIN_DIR"
+    dest="$DATA_DIR/terminal/source"
+    rm -rf "$dest"
+    ln -sfn "$src_terminal" "$dest" || die "could not link the source Terminal into $DATA_DIR/terminal/source; nothing was installed."
+    ln -sfn "$dest" "$DATA_DIR/terminal/current" || die "could not update $DATA_DIR/terminal/current; nothing was installed."
+    set_command_link || die "could not create the strata command link in $BIN_DIR; nothing was installed."
+    if ! "$DATA_DIR/terminal/current/bin/strata" --version >/dev/null 2>&1; then
+      die "the source Terminal did not start through $DATA_DIR/terminal/current; nothing was installed."
+    fi
+    case ":$PATH:" in
+      *":$BIN_DIR:"*) say "Installed. Run: strata launch" ;;
+      *) say "Installed. Run: $BIN_DIR/strata launch"
+         say "  (To type just 'strata', add this line to your shell profile: export PATH=\"$BIN_DIR:\$PATH\")" ;;
+    esac
+    return 0
+  fi
   say "  Release folder: $FEED"
 
   # ---- 2. download and check
@@ -134,62 +194,97 @@ main() {
   trap 'rm -rf "$work"' EXIT INT TERM
   host=$(printf '%s' "$FEED" | sed -n 's#^[A-Za-z][A-Za-z0-9+.-]*://\([^/:]*\).*#\1#p')
   host=${host:-$FEED}
-  fetch "$FEED/install-manifest.txt" "$work/manifest.txt" || die "$host did not answer (or this computer is offline), so the installer could not start. Check that this computer can open https://$host, then run the same line again. Nothing was installed."
+  fetch_any "$FEED/install-manifest.txt" "$work/manifest.txt" || die "$host did not answer (or this computer is offline), so the installer could not start. Check that this computer can open https://$host, then run the same line again. Nothing was installed."
   line=$(awk -v p="$platform" '{ sub(/\r$/, "") } $1 == p { print; exit }' "$work/manifest.txt")   # a manifest saved with CRLF line ends reads the same
   [ -n "$line" ] || die "this release has no Terminal for $platform."
   set -- $line
-  version=$2; rel=$3; want=$4
-  say "  Terminal $version ($(( ${5:-0} / 1048576 )) MB)"
+  [ "$#" -ge 5 ] || die "the release manifest line for $platform is incomplete (expected version, file, sha256 and size). Nothing was installed."
+  version=$2; rel=$3; want=$4; size=$5
+  [ -n "$version" ] || die "the release manifest line for $platform has no version. Nothing was installed."
+  case "$rel" in ''|/*|*..*|*\*) die "the release manifest names an unsafe file path ($rel). Nothing was installed." ;; esac
+  want=$(printf '%s' "$want" | tr 'A-F' 'a-f')
+  case "$want" in *[!0-9a-f]*|'') die "the release manifest line for $platform has an invalid SHA-256. Nothing was installed." ;; esac
+  [ "${#want}" -eq 64 ] || die "the release manifest line for $platform has an invalid SHA-256 length. Nothing was installed."
+  case "$size" in *[!0-9]*|'') die "the release manifest line for $platform has an invalid size ($size). Nothing was installed." ;; esac
+  say "  Terminal $version ($(( size / 1048576 )) MB)"
   say "Downloading…"
-  fetch "$FEED/$rel" "$work/terminal.tar.gz" || die "the download stopped: $host did not answer, or no data came for 60 seconds. Run the same line again; nothing was installed."
+  fetch_any "$FEED/$rel" "$work/terminal.tar.gz" || die "the download stopped: $host did not answer, or no data came for 60 seconds. Run the same line again; nothing was installed."
+  bytes=$(wc -c < "$work/terminal.tar.gz" 2>/dev/null | tr -d ' ') || bytes=""
+  [ -n "$bytes" ] || die "the size of the downloaded file could not be read. Nothing was installed; try again."
+  [ "$bytes" = "$size" ] || die "the download does not match the release's size (got $bytes bytes, wanted $size). It was not installed; try again."
   got=$(sha "$work/terminal.tar.gz")
   [ "$got" = "$want" ] || die "the download does not match the release's checksum (got $got, wanted $want). It was not installed; try again, and if it repeats the release folder is damaged."
   say "  Checksum ok."
 
-  # ---- 3. unpack
+  # ---- 3. unpack into a private folder; the installed version is not touched until everything is verified
   dest="$DATA_DIR/terminal/$version"
+  incoming="$DATA_DIR/terminal/.$version.incoming.$$"
   mkdir -p "$DATA_DIR/terminal" "$BIN_DIR"
-  rm -rf "$dest.incoming"; mkdir -p "$dest.incoming"
-  tar -xzf "$work/terminal.tar.gz" -C "$dest.incoming" || die "the archive could not be unpacked (is the disk full?). Nothing was installed."
-  if [ ! -f "$dest.incoming/bin/strata" ]; then                  # an archive with one top folder (a terminal archive instead of the feed's control package)
-    inner=$(ls -d "$dest.incoming"/*/ 2>/dev/null | head -1)
+  rm -rf "$incoming"; mkdir -p "$incoming"
+  tar -xzf "$work/terminal.tar.gz" -C "$incoming" || { rm -rf "$incoming"; die "the archive could not be unpacked (is the disk full?). Nothing was installed."; }
+  if [ ! -f "$incoming/bin/strata" ]; then                  # an archive with one top folder (a terminal archive instead of the feed's control package)
+    inner=$(ls -d "$incoming"/*/ 2>/dev/null | head -1)
     if [ -n "$inner" ] && [ -f "${inner}bin/strata" ]; then
-      mv "${inner%/}" "$dest.inner" && rm -rf "$dest.incoming" && mv "$dest.inner" "$dest.incoming"
+      mv "${inner%/}" "$incoming.inner" && rm -rf "$incoming" && mv "$incoming.inner" "$incoming"
     fi
   fi
-  [ -f "$dest.incoming/bin/strata" ] || { rm -rf "$dest.incoming"; die "the archive does not look like a Strata Terminal (no bin/strata). Nothing was installed."; }
-  chmod +x "$dest.incoming/bin/strata" 2>/dev/null || true
+  [ -f "$incoming/bin/strata" ] || { rm -rf "$incoming"; die "the archive does not look like a Strata Terminal (no bin/strata). Nothing was installed."; }
+  chmod +x "$incoming/bin/strata" 2>/dev/null || true
 
   # ---- 4. the signed feed, checked with the Terminal just unpacked
   if [ "${STRATA_INSTALL_TEST_TRUST:-}" = 1 ]; then
-    fetch "$FEED/test-trust.json" "$work/test-trust.json" || { rm -rf "$dest.incoming"; die "the test feed has no test-trust.json"; }
+    fetch_any "$FEED/test-trust.json" "$work/test-trust.json" || { rm -rf "$incoming"; die "the test feed has no test-trust.json"; }
     STRATA_UPDATE_TRUSTED_KEYS="$work/test-trust.json"; export STRATA_UPDATE_TRUSTED_KEYS
   fi
   say "Checking the release's signature…"
-  if ! "$dest.incoming/bin/strata" update --check --no-engine --feed "$FEED" >"$work/check.txt" 2>&1; then
+  if ! "$incoming/bin/strata" update --check --no-engine --feed "$FEED" >"$work/check.txt" 2>&1; then
     sed -e 's/^/    /' "$work/check.txt" >&2
-    rm -rf "$dest.incoming"
+    rm -rf "$incoming"
     die "the release folder's signed feed could not be verified, so nothing was installed. The reason is printed above; if it names a newer feed already accepted here, use the newest release folder, or follow the step it gives. If you trust this source and see no such reason, ask its owner to publish a signed feed."
   fi
   say "  Signature ok."
+  if ! "$incoming/bin/strata" --version >/dev/null 2>&1; then
+    rm -rf "$incoming"
+    die "the Terminal in the archive does not start on this computer (strata --version failed). Nothing was installed."
+  fi
 
-  # ---- 5. in place
-  rm -rf "$dest"
-  mv "$dest.incoming" "$dest"
-  ln -sfn "$dest" "$DATA_DIR/terminal/current"
+  # ---- 5. in place: keep the earlier install as a backup until the new one answers
+  backup=""
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    backup="$dest.previous.$$"
+    rm -rf "$backup"
+    if ! mv "$dest" "$backup"; then
+      rm -rf "$incoming"
+      die "Strata $version is already installed and a program is using it (a Strata window or server is running). Close it (run: strata launch --stop), then run this again. Nothing was changed."
+    fi
+  fi
+  if ! mv "$incoming" "$dest"; then
+    if [ -n "$backup" ]; then mv "$backup" "$dest" 2>/dev/null || true; fi
+    rm -rf "$incoming"
+    die "Strata could not be moved into $dest. Nothing was changed."
+  fi
+  old_current=""
+  if [ -L "$DATA_DIR/terminal/current" ]; then old_current=$(readlink "$DATA_DIR/terminal/current" 2>/dev/null || true); fi
+  if ! ln -sfn "$dest" "$DATA_DIR/terminal/current"; then
+    rm -rf "$dest"
+    if [ -n "$backup" ]; then mv "$backup" "$dest" 2>/dev/null || true; fi
+    if [ -n "$old_current" ]; then ln -sfn "$old_current" "$DATA_DIR/terminal/current" 2>/dev/null || true; fi
+    die "the current Terminal link could not be updated; the earlier install is unchanged."
+  fi
   # #9456: a `strata` in the bin folder that is not Strata's own link (another program of that name, a folder, a link elsewhere) is kept:
   # it is moved aside with a note, never overwritten. Strata's link from an earlier install (any data folder) is simply replaced.
-  link="$BIN_DIR/strata"
-  if [ -e "$link" ] || [ -L "$link" ]; then
-    case "$(readlink "$link" 2>/dev/null || true)" in
-      */terminal/current/bin/strata) ;;
-      *) kept="$link.before-strata"; n=1
-         while [ -e "$kept" ] || [ -L "$kept" ]; do n=$((n + 1)); kept="$link.before-strata-$n"; done
-         mv "$link" "$kept" || die "$link is not Strata's and could not be moved aside. Move it yourself, or set STRATA_BIN_DIR to put Strata's link in another folder."
-         say "Note: $link was another program, not Strata's link. It is kept as $kept." ;;
-    esac
+  set_command_link
+  if ! "$DATA_DIR/terminal/current/bin/strata" --version >/dev/null 2>&1; then
+    rm -rf "$dest"
+    if [ -n "$backup" ]; then mv "$backup" "$dest" 2>/dev/null || true; fi
+    if [ -n "$old_current" ]; then
+      ln -sfn "$old_current" "$DATA_DIR/terminal/current" 2>/dev/null || true
+    elif [ -L "$DATA_DIR/terminal/current" ]; then
+      rm -f "$DATA_DIR/terminal/current"
+    fi
+    die "the installed Terminal did not start from its command link; the earlier install is unchanged."
   fi
-  ln -sfn "$DATA_DIR/terminal/current/bin/strata" "$link"
+  if [ -n "$backup" ]; then rm -rf "$backup"; fi
   case ":$PATH:" in
     *":$BIN_DIR:"*) say "Installed. Run: strata launch" ;;
     *) say "Installed. Run: $BIN_DIR/strata launch"

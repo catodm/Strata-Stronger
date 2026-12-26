@@ -277,6 +277,10 @@ def desc_matches(desc: dict, s: S.LaunchSettings, *, arch: str | None = None) ->
     if s.context and desc.get("context") != s.context:
         return False
     want_mtp = S.nemochonk_mtp_choice(s) if s.family == "nemochonk" else s.mtp
+    if s.family == "flint" and s.kv:
+        from strata_control import flint_family as _FF
+        if str(s.kv).lower() in _FF.KV_FORMATS and str(s.kv).lower() != str(desc.get("kv") or _FF.DEFAULT_KV).lower():
+            return False                                     # Flint's --kv is a plain word in the run config's args; setup writes the changed one
     if s.family in ("ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer") and want_mtp in ("on", "off") and desc.get("mtp") not in (None, want_mtp):
         return False                                         # the installed config has (or lacks) the MTP sidecar the other way round: setup runs again
     q36 = arch == "qwen35moe" or s.family in ("qwen36", "ornith")
@@ -284,7 +288,7 @@ def desc_matches(desc: dict, s: S.LaunchSettings, *, arch: str | None = None) ->
     if q36_kv is not None:
         if own_path_fit.kv_format(desc.get("kv")) != q36_kv:
             return False
-    elif s.family not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer"):
+    elif s.family not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer", "flint"):
         want_kv = s.kv or ("int8" if (s.context or 32768) > 8192 else "fp16")
         if desc.get("kv") not in (None, want_kv) and (s.context or 32768) > 8192:
             return False
@@ -294,7 +298,7 @@ def desc_matches(desc: dict, s: S.LaunchSettings, *, arch: str | None = None) ->
     want_off = s.vision in ("off", "no")
     if want_off != (images == "off"):
         return False
-    if s.family not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer") and s.vision in ("gpu", "cpu") and images != s.vision:
+    if s.family not in ("hy4-flash", "inkling-2-mini", "ling-3.2-air", "nemochonk", "qwen4-35b-a3b", "glimmer", "flint") and s.vision in ("gpu", "cpu") and images != s.vision:
         return False
     return True
 
@@ -483,6 +487,15 @@ def apply_choices(cfg: dict, s: S.LaunchSettings) -> dict:
 
     if s.family in ("nemochonk",) or str(cfg.get("arch") or "").lower() == "nemochonk":     # NemoChonk-Nano-95B-A7B: --ctx (a pack: ncx, nemochonk_fit.PACK_ENGINE_FLAGS; a GGUF: the PR engine, --kv bf16|q8_0|q4_0), --dmtp5 FILE on opt-in, --vision FILE --vision-mode
         return apply_nemochonk_choices(cfg, args, s)
+    if s.family in ("flint",) or str(cfg.get("arch") or "").lower() == "flint":
+        from strata_control import flint_family as FF
+        if s.context:
+            put("--ctx", str(max(FF.CONTEXTS[0], min(int(s.context), FF.MAX_CONTEXT))))
+        put("--parallel", "1")                               # one request at a time
+        if s.kv and str(s.kv).lower() in FF.KV_FORMATS:
+            put("--kv", str(s.kv).lower())
+        cfg["args"] = args
+        return cfg
     if s.family in ("glimmer",) or str(cfg.get("arch") or "").lower() == "muse-glimmer":
         from strata_control import glimmer_family as GF
         if s.context:
@@ -1071,7 +1084,8 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
                  or exe_low.startswith("strata-ling32") or s.family == "ling-3.2-air")
     is_qwen4 = (cfg.get("arch") == "qwen4exp_q4_lite" or str(cfg.get("exe") or "").split("/")[0] == "component:strata-q4-lite" or s.family == "qwen4-35b-a3b")
     is_nemochonk = (cfg.get("arch") == "nemochonk" or cfg.get("exe") == "component:strata-nemochonk" or exe_low.startswith("strata-nemochonk") or s.family == "nemochonk")
-    is_native_strata = is_inkling or is_hy4 or is_ling32 or is_qwen4 or is_nemochonk
+    is_flint = (cfg.get("arch") == "flint" or cfg.get("exe") == "component:strata-flint" or exe_low.startswith("strata-flint") or s.family == "flint")
+    is_native_strata = is_inkling or is_hy4 or is_ling32 or is_qwen4 or is_nemochonk or is_flint
     drafting_off = _drafting.normalize(chosen if chosen is not None else cfg.get("drafting")) == "off"
     if is_inkling and isinstance(cfg.get("args"), list):
         if drafting_off:
@@ -1099,8 +1113,8 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
                 else:
                     raw_args += ["--kv", eff_kv]
                 cfg["args"] = raw_args
-    elif is_ling32 or is_qwen4 or is_nemochonk:
-        pass                                                 # NemoChonk: its own DMTP5 shard (--dmtp5 FILE, the config key nemochonk_dmtp5) is set below.  No Flash-Next draft layer, no Qwen drafter: Ling-3.2-Air's and Qwen4-35B-A3B's own MTP sidecar is the config key ling32_mtp / qwen4_mtp (set below), not --mtp
+    elif is_ling32 or is_qwen4 or is_nemochonk or is_flint:
+        pass                                                 # NemoChonk: its own DMTP5 shard (--dmtp5 FILE, the config key nemochonk_dmtp5) is set below.  No Flash-Next draft layer, no Qwen drafter: Ling-3.2-Air's and Qwen4-35B-A3B's own MTP sidecar is the config key ling32_mtp / qwen4_mtp (set below), not --mtp.  Flint has no draft layer.
     elif s.mtp == "off" or drafting_off:                     # no draft layer for this launch (serve/server.py applies "mtp": false at every start)
         from strata_control import draft_layer              # --drafting off: the written file carries no --mtp either (it was left in before)
         cfg["mtp"] = False
@@ -1703,9 +1717,11 @@ class Runner:
 
     def model_shape(self) -> str | None:
         """The model shape whose own engine runs the chosen model (a feed model of a shape other than Flash-Next's: setup's FAMILIES entry has "shape"), or None."""
-        from strata_control import glimmer_family, hy4_family, inkling_family, ling32_family, nemochonk_family, qwen4_family
+        from strata_control import flint_family, glimmer_family, hy4_family, inkling_family, ling32_family, nemochonk_family, qwen4_family
         if S.is_hy4_gguf(self.s):
             return None
+        if getattr(self.s, "family", None) == flint_family.FAMILY:
+            return flint_family.SHAPE
         if getattr(self.s, "family", None) == glimmer_family.FAMILY:     # Meta Muse-Glimmer 1.5 30B: its engine is strata-glimmer (shape "glimmer")
             return glimmer_family.SHAPE
         if getattr(self.s, "family", None) == nemochonk_family.FAMILY:   # Mistral 5 NemoChonk-Nano-95B-A7B: its engine is strata-nemochonk (shape "nemochonk")
@@ -1755,9 +1771,14 @@ class Runner:
         from strata_control import glimmer_family
         return self.s.family == glimmer_family.FAMILY
 
+    def is_flint(self) -> bool:
+        """The chosen model is Recursive Flint / Flint v1.1 (strata-flint)."""
+        from strata_control import flint_family
+        return self.s.family == flint_family.FAMILY
+
     def is_native_strata_family(self) -> bool:
-        """A custom native engine family (Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air, NemoChonk, Qwen4-35B-A3B, or Muse-Glimmer 1.5)."""
-        return self.is_hy4() or self.is_inkling() or self.is_ling32() or self.is_nemochonk() or self.is_qwen4() or self.is_glimmer()
+        """A custom native engine family (Hy4-Flash, Inkling-2-Mini, Ling-3.2-Air, NemoChonk, Qwen4-35B-A3B, Muse-Glimmer 1.5, or Recursive Flint)."""
+        return self.is_hy4() or self.is_inkling() or self.is_ling32() or self.is_nemochonk() or self.is_qwen4() or self.is_glimmer() or self.is_flint()
 
     def model_title(self) -> str | None:
         """The chosen model's title ("Q4 Lite Shape"), which the lines about its engine name instead of the geometry's name; None when the table has none."""
@@ -1772,6 +1793,7 @@ class Runner:
                      or (getattr(mod, "NEMOCHONK_FAMILIES", None) or {}).get(self.s.family)
                      or (getattr(mod, "GLIMMER_FAMILIES", None) or {}).get(self.s.family)
                      or (getattr(mod, "DSV41_FAMILIES", None) or {}).get(self.s.family)
+                     or (getattr(mod, "FLINT_FAMILIES", None) or {}).get(self.s.family)
                      or {}).get("title")
             return title if isinstance(title, str) and title else None
         except Exception:                                    # noqa: BLE001
@@ -2004,7 +2026,7 @@ class Runner:
         if ctx:
             args += ["--context", str(ctx)]
         args += ["--vision", self.vision_word()]             # (Hy4-Flash: images are on by default; setup takes any word but no / none as "on")
-        if s.kv and (not self.is_native_strata_family() or self.is_qwen4() or (self.is_nemochonk() and str(s.kv).lower() in ("bf16", "q8_0", "q4_0")) or (self.is_glimmer() and str(s.kv).lower() in ("auto", "fp16", "q8_0", "q5_0", "q4_1", "nvfp4", "q4_0"))):      # Qwen/Gyro/Qwen4/NemoChonk/Glimmer KV formats
+        if s.kv and (not self.is_native_strata_family() or self.is_qwen4() or (self.is_nemochonk() and str(s.kv).lower() in ("bf16", "q8_0", "q4_0")) or (self.is_flint() and str(s.kv).lower() in ("auto", "fp16")) or (self.is_glimmer() and str(s.kv).lower() in ("auto", "fp16", "q8_0", "q5_0", "q4_1", "nvfp4", "q4_0"))):      # Qwen/Gyro/Qwen4/NemoChonk/Glimmer/Flint KV formats
             args += ["--kv", s.kv]
         elif s.kv and self.is_inkling():
             be = None
@@ -2067,7 +2089,7 @@ class Runner:
                 args.append("--set-default-data-dir")
         if s.model_path:
             p = Path(s.model_path)
-            if (fam in ("inkling-2-mini", "nemochonk") or s.custom_label) and p.is_file():
+            if (fam in ("inkling-2-mini", "nemochonk", "flint") or s.custom_label) and p.is_file():
                 args += ["--gguf-dir", str(p)]                # a custom or NemoChonk file build names its one file (the folder may hold Compact and Ultra together)
             else:
                 args += ["--gguf-dir", str(p if p.is_dir() else p.parent)]
@@ -2987,6 +3009,8 @@ class Runner:
         """modelstate.resolved_drafting for this launch: Auto where the all-cards split engine will take the start is the MTP (it runs the model's draft layer and
         nothing else), so the plan and the fetch include the draft layer and not DFlash2's drafter.  A drafter the person chose is kept."""
         from strata_control import drafting
+        if family == "flint":
+            return "off"                                    # Recursive Flint / Flint v1.1: no draft layer
         if self.feed_without_draft_layer(family):            # the model list says this model has no draft layer: no drafter is planned or fetched for it (G14, APP-LIN 0.2.14)
             return "off"
         r = modelstate.resolved_drafting(self.s.drafting, family, **auto_signals(self.catalog, self.s, family))
@@ -4517,6 +4541,8 @@ class Runner:
             return self.intel_qwen4_plan_line() or "Drafting: MTP sidecar (on; --mtp off turns it off)"
         if self.is_ling32():
             return "Drafting: MTP sidecar (on; --mtp off turns it off)"
+        if self.is_flint():
+            return "Drafting: off (no draft layer in this engine yet)"
         if self.is_nemochonk():                              # drafting (the DMTP5 shard): on by default across all verified winning classes (nemochonk_family.default_dmtp5)
             mtp_choice = S.nemochonk_mtp_choice(self.s)
             if self.nemochonk_on_mac():                      # the Mac: ON by default (nemochonk_family.DEFAULT_DMTP5_METAL), --mtp off leaves it out

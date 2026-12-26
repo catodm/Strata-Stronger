@@ -6,7 +6,7 @@
  * about 10 GB left for the system; whatever is left is read from the SSD. The same rules setup uses to choose its low-RAM mode
  * (setup.py: low_ram_gpu_gb, LOW_RAM_HEADROOM_GB), so the page and the engine agree.
  */
-export interface FitInput { ram_needed_gb?: number; experts_gb?: number | null; memory_gb?: number; mem_total?: boolean; /** the weight files without the lookup table, when the catalog states them */ fit_gb?: number | null; /** Qwen3.6: its own context rule (below) */ context_fit?: ContextFit | null; /** Tencent Hy4-Flash: the author's rank-cut verdict from the catalog (strata_control/hy4_fit.py) */ qwen4?: { mode: string } | null; /** Qwen4-35B-A3B: the catalog's verdict from qwen4_fit.py (mode short = too little memory) */ hy4?: { mode: string; gguf?: boolean; ram_need_gb?: number; fit?: { level: string; suggest: string | null } } | null; /** Inkling-2-Mini: hardware fit verdict from the catalog (strata_control/inkling_fit.py) */ inkling?: { mode: string } | null; /** inclusionAI Ling-3.2-Air: the memory tier verdict from the catalog (strata_control/ling32_fit.py): tier C reads part of the experts from the SSD */ ling32?: { mode: string } | null; /** NemoChonk-Nano-95B-A7B: nemochonk_fit.py's verdict (mode cross_tier_ssd = part of it is read from the SSD) */ nemochonk?: { mode: string; feasible?: boolean } | null }
+export interface FitInput { ram_needed_gb?: number; experts_gb?: number | null; memory_gb?: number; mem_total?: boolean; /** the weight files without the lookup table, when the catalog states them */ fit_gb?: number | null; /** Qwen3.6: its own context rule (below) */ context_fit?: ContextFit | null; /** Tencent Hy4-Flash: the author's rank-cut verdict from the catalog (strata_control/hy4_fit.py) */ qwen4?: { mode: string } | null; /** Qwen4-35B-A3B: the catalog's verdict from qwen4_fit.py (mode short = too little memory) */ hy4?: { mode: string; gguf?: boolean; ram_need_gb?: number; fit?: { level: string; suggest: string | null } } | null; /** Inkling-2-Mini: hardware fit verdict from the catalog (strata_control/inkling_fit.py) */ inkling?: { mode: string } | null; /** inclusionAI Ling-3.2-Air: the memory tier verdict from the catalog (strata_control/ling32_fit.py): tier C reads part of the experts from the SSD */ ling32?: { mode: string } | null; /** NemoChonk-Nano-95B-A7B: nemochonk_fit.py's verdict (mode cross_tier_ssd = part of it is read from the SSD) */ nemochonk?: { mode: string; feasible?: boolean } | null; /** Recursive Flint / Flint v1.1: flint_fit.py's verdict (mode hybrid_kv = part of the cache is read from RAM) */ flint?: { mode: string; feasible?: boolean; weight_gb?: number; unified?: boolean; placement?: { vram_gb: number; ram_gb: number; ssd_gb: number } } | null }
 export interface FitHardware { ram_gb?: number | null; vram_gb?: number | null }
 export interface Fit {
   /** RAM + VRAM the version needs (the n-gram table not counted). */
@@ -60,6 +60,21 @@ export function fitOn(v: FitInput, hw: FitHardware | null | undefined, mtp = tru
   const denseGb = cache && cache.context > 0 ? Math.max(DENSE_GB - cacheGb(BASE_CONTEXT), 0) + contextCacheGb(cache.context, cache.kv, v.context_fit) : DENSE_GB;
   const ram = Number(hw?.ram_gb), vram = Number(hw?.vram_gb) || 0;
   if (!Number.isFinite(ram) || ram <= 0) return { memoryGb, vramUseGb: 0, ramUseGb: 0, spillGb: 0, known: false };
+  if (v.flint) {        // Recursive Flint / Flint v1.1: the GPU lane streams the weights from the GGUF; the card holds the KV cache + staging, plus part of the cache in RAM when hybrid
+    const weight = Math.max(0, Number(v.flint.weight_gb) || memoryGb);
+    const placement = v.flint.placement;
+    if (v.flint.unified) {
+      const kv = cache && cache.context > 0 && v.context_fit ? contextCacheGb(cache.context, cache.kv, v.context_fit) + 0.5 : placement?.vram_gb ?? 0;
+      const ramUse = (vram >= 64 ? weight * 0.25 : weight);
+      return { memoryGb: weight, vramUseGb: round1(Math.min(vram, kv)), ramUseGb: round1(ramUse), spillGb: round1(weight), known: true };
+    }
+    if (cache && cache.context > 0 && v.context_fit) {
+      const need = contextCacheGb(cache.context, cache.kv, v.context_fit) + 0.5;
+      if (need <= vram) return { memoryGb: weight, vramUseGb: round1(need), ramUseGb: 0, spillGb: round1(weight), known: true };
+      return { memoryGb: weight, vramUseGb: round1(vram), ramUseGb: round1(Math.max(0, need - vram)), spillGb: round1(weight), known: true };
+    }
+    return { memoryGb: weight, vramUseGb: round1(placement?.vram_gb ?? 0), ramUseGb: round1(placement?.ram_gb ?? 0), spillGb: round1(weight), known: true };
+  }
   const experts = Math.max(0, memoryNeeded(v) - DENSE_EXTRA_GB);
   const drafterGb = cache?.drafter !== undefined ? (DRAFTER_VRAM_GB[cache.drafter] ?? 0) : mtp ? MTP_VRAM_GB : 0;
   const onGpu = Math.max(0, Math.min(experts, vram - denseGb - (vram > 0 ? drafterGb : 0)));
@@ -152,6 +167,7 @@ export function versionFit(v: FitInput & { on_this_pc?: string | null }, hw: Fit
   if (v.inkling) return v.inkling.mode === 'cross_tier_ssd' ? 'ssd' : 'fits';
   if (v.ling32) return v.ling32.mode === 'cross_tier_ssd' ? 'ssd' : 'fits';
   if (v.nemochonk) return v.nemochonk.mode === 'cross_tier_ssd' || v.nemochonk.feasible === false ? 'ssd' : 'fits';        // NemoChonk-Nano-95B-A7B: nemochonk_fit.py (it starts on an 8 GB card: the rest sits in RAM, or on the SSD and then it is slower)
+  if (v.flint) return v.flint.mode === 'hybrid_kv' || v.flint.feasible === false ? 'ssd' : 'fits';        // Recursive Flint / Flint v1.1: flint_fit.py (hybrid_kv streams part of the cache; not feasible is not offered)
   if (v.qwen4) return v.qwen4.mode === 'short' || v.qwen4.mode === 'drive' ? 'ssd' : 'fits';        // Qwen4-35B-A3B: terminal/strata_control/qwen4_fit.py (mode_of)
   const size = typeof v.fit_gb === 'number' && Number.isFinite(v.fit_gb) ? v.fit_gb : fit.memoryGb;
   return size <= Number(hw?.ram_gb) + (Number(hw?.vram_gb) || 0) ? 'fits' : 'ssd';

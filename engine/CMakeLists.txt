@@ -1444,3 +1444,10 @@ option(STRATA_BUILD_DSV41 "Build strata-dsv41: DeepSeek-V4.1-Flash-1214 cleanroo
 if(STRATA_BUILD_DSV41 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/dsv41/CMakeLists.txt")
   add_subdirectory(src/dsv41 dsv41)
 endif()
+
+# ---- strata-flint: Recursive Flint / Flint v1.1 cleanroom engine (src/flint, CPU reference lane) ----
+# OFF by default so existing CI presets stay unchanged; zero ggml / zero llama.cpp dependencies.
+option(STRATA_BUILD_FLINT "Build strata-flint: Recursive Flint / Flint v1.1 engine (CPU reference lane)" OFF)
+if(STRATA_BUILD_FLINT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/flint/CMakeLists.txt")
+  add_subdirectory(src/flint flint)
+endif()

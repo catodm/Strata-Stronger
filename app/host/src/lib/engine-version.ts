@@ -3,6 +3,7 @@ const PLACEHOLDER_ENGINE = /^strata-engine 0\.1\.0$/;
 const SHAPE_COMPONENT_BY_ARCH: Record<string, string> = {
   qwen4exp_q4_lite: 'strata-q4-lite',
   nemochonk: 'strata-nemochonk',
+  flint: 'strata-flint',
   glimmer: 'strata-glimmer',
   'muse-glimmer': 'strata-glimmer',
   deepseek41: 'strata-dsv41',

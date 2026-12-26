@@ -405,6 +405,25 @@ than half of it) stays for the answer. A reply that still ends with no text and 
 opened, and if nothing visible can be produced the reply says so (`[No answer: ...]`) with `finish_reason` left as it was: never an
 empty string. See [DETAILS.md](DETAILS.md) for the settings.
 
+## Recursive Flint / Flint v1.1
+
+Recursive Flint v1.1 is a 39.8 B-parameter Mixture-of-Experts model (about 2.5 B active per token, Apache-2.0) by Recursive Superintelligence. It reads GGUF directly on NVIDIA CUDA cards (Windows and Linux), is text only, answers one request at a time, and has no draft layer. Its context choices are 4K, 8K, 16K, 32K and 64K; the conversation cache lives in graphics memory, with RAM overflow on smaller cards.
+
+| Unsloth build | Download | Notes |
+| --- | ---: | --- |
+| UD-IQ1_M | 11.40 GB | smallest |
+| UD-IQ2_XXS | 11.90 GB | |
+| UD-Q2_K_XL | 13.61 GB | |
+| UD-IQ3_XXS | 14.58 GB | |
+| UD-Q3_K_XL | 18.54 GB | |
+| UD-Q4_K_XL | 25.11 GB | default recommendation |
+| UD-Q5_K_XL | 29.97 GB | |
+| UD-Q6_K_XL | 36.37 GB | |
+| Q8_0 | 42.35 GB | |
+| BF16 | 79.62 GB | 3 shards |
+
+Start with `strata launch --family flint --yes --no-tui`. Third-party APEX quantizations are listed as catalog entries with their own repositories and notes; they are not official Flint builds. Details, measured parity and limits: [FLINT.md](FLINT.md).
+
 ## Adding or switching models
 
 - **In the app:** the Models page lists every model with its size and whether it fits your computer. Pick one and press the install button.

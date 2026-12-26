@@ -4206,6 +4206,51 @@ class Ling32OutputParser(OutputParser):
         return out + super().finish(reason)
 
 
+class FlintOutputParser(OutputParser):
+    """The parser for Recursive Flint / Flint v1.1: the model writes its calls as
+    `<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value>...</tool_call>` (serve/flint_dialect.py turns that into
+    the form OutputParser reads as it arrives), and its reasoning as `<think> ... </think>`.  Flint's template puts no
+    `<think>` in the generation prompt: the reply may open with `<think>` itself, so the parser starts in the content
+    state, waits for the first characters, and moves to reasoning when the reply opens with `<think>`."""
+
+    _OPENER = "<think>"
+
+    def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
+                 recover: bool = False, declared_only: bool = False, deferred: bool = False):
+        super().__init__(thinking=False, tools=tools, stream_tools=stream_tools, recover=recover,
+                         declared_only=declared_only, deferred=deferred)
+        from serve import flint_dialect
+        self._dialect = flint_dialect.FlintDialect()
+        self._flint_head: str | None = ""      # "" = still waiting for the first characters; None = decided
+        self._flint_opened = False
+
+    def _flint_feed(self, text: str, *, final: bool) -> list[Event]:
+        if self._flint_head is None:
+            return super().feed(text) if text else []
+        self._flint_head += text
+        head = self._flint_head
+        if head.startswith(self._OPENER):
+            self._flint_opened = True
+            self._flint_head = None
+            self.state = "reasoning"
+            rest = head[len(self._OPENER):]
+            return super().feed(rest) if rest else []
+        if not final and head and self._OPENER.startswith(head):
+            return []                            # a possible `<think>` opener still arriving
+        if not final and not head:
+            return []
+        self._flint_head = None
+        return super().feed(head) if head else []
+
+    def feed(self, delta: str) -> list[Event]:
+        return self._flint_feed(self._dialect.feed(delta), final=False)
+
+    def finish(self, reason: str | None = None) -> list[Event]:
+        out = self._flint_feed(self._dialect.feed("", final=True), final=False)
+        out += self._flint_feed("", final=True)
+        return out + super().finish(reason)
+
+
 class NemochonkOutputParser(JsonOutputParser):
     """The parser for NemoChonk-Nano-95B-A7B: the model writes `[THINK]..[/THINK]` for its reasoning and `[TOOL_CALLS]NAME[ARGS]{json}` for each call (serve/nemochonk_dialect.py).  The
     dialect splits the stream into reasoning and content chunks and writes a whole call as `<tool_call><function=NAME><arguments>{json}</arguments></function></tool_call>` (the arguments keep
