@@ -172,6 +172,10 @@ def check(folder: Path, *, run: bool = True, fixture: Path | None = None, notes:
         env = dict(os.environ)
         if os.name != "nt":
             env["LD_LIBRARY_PATH"] = str(folder) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+        elif component.platform.startswith("windows"):
+            # Only the package and Windows itself: a toolkit folder on the build PC's PATH must not hide a missing DLL.
+            root = os.environ.get("SystemRoot", r"C:\Windows")
+            env["PATH"] = os.pathsep.join([str(folder), root + r"\System32", root])
 
         def call(*argv, timeout=120):
             return subprocess.run([str(exe), *argv], capture_output=True, text=True, timeout=timeout, env=env, cwd=folder, errors="replace")

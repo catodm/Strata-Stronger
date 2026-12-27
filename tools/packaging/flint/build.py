@@ -30,9 +30,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 PACK = REPO / "tools" / "packaging"
+sys.path.insert(0, str(PACK))
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "terminal"))
 
+import binary_deps  # noqa: E402
 import engine_version  # noqa: E402
 
 SHAPE = "flint"
@@ -408,6 +410,28 @@ def stage_files(plan: Plan, stage: Path, exe: Path) -> None:
             os.chmod(stage / plan["program"], 0o755)
 
 
+def stage_windows_hip_runtime(rocm_bin: Path, stage: Path) -> None:
+    """Put the HIP runtime (amdhip64_*.dll) and the compiler library it loads by name (amd_comgr*.dll) beside
+    the program, with every DLL they import from the same ROCm folder. Windows searches the program's folder
+    before System32, where an AMD driver may keep another amdhip64_7.dll, and a clean PC has no ROCm folder
+    on PATH."""
+    roots = sorted({p.name for pat in ("amdhip64_*.dll", "amd_comgr*.dll") for p in rocm_bin.glob(pat) if p.is_file()})
+    if not roots:
+        raise SystemExit(f"build.py: no amdhip64_*.dll / amd_comgr*.dll in {rocm_bin}")
+    on_disk = {p.name.lower(): p for p in rocm_bin.glob("*.dll") if p.is_file()}
+    todo, seen = list(roots), set()
+    while todo:
+        name = todo.pop(0)
+        low = name.lower()
+        if low in seen or low not in on_disk:
+            continue
+        seen.add(low)
+        shutil.copy2(on_disk[low], stage / on_disk[low].name)
+        for dep in binary_deps.pe_imports(on_disk[low]):
+            if dep.lower() not in seen:
+                todo.append(dep)
+
+
 def version_line(stage: Path, plan: Plan, extra_path: list[Path] | None = None) -> str:
     env = dict(os.environ)
     if os.name != "nt":
@@ -499,6 +523,8 @@ def execute(plan: Plan, args) -> int:
                     if dll.stem.lower().endswith("d"):
                         continue
                     shutil.copy2(dll, stage / dll.name)
+        elif plat.startswith("windows") and backend == "hip":
+            stage_windows_hip_runtime(Path(os.environ["ROCM_PATH"]) / "bin", stage)
         first = version_line(stage, plan, runtime_path)
         words = first.split()
         if len(words) < 2 or words[0] != PROGRAM or words[1] != plan["version"]:
