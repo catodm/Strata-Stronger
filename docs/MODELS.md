@@ -407,7 +407,7 @@ empty string. See [DETAILS.md](DETAILS.md) for the settings.
 
 ## Recursive Flint / Flint v1.1
 
-Recursive Flint v1.1 is a 39.8 B-parameter Mixture-of-Experts model (about 2.5 B active per token, Apache-2.0) by Recursive Superintelligence. It reads GGUF directly on NVIDIA CUDA cards (Windows and Linux), is text only, answers one request at a time, and has no draft layer. Its context choices are 4K, 8K, 16K, 32K and 64K; the conversation cache lives in graphics memory, with RAM overflow on smaller cards.
+Recursive Flint v1.1 is a 39.8 B-parameter Mixture-of-Experts model (about 2.5 B active per token, Apache-2.0) by Recursive Superintelligence. It reads GGUF directly on NVIDIA CUDA, AMD ROCm/HIP, Intel Arc (SYCL) and Apple Metal cards (HIP preview validated on Radeon 780M; SYCL and Metal untested previews), is text only, answers one request at a time, and has no draft layer. Its context choices are 4K, 8K, 16K, 32K and 64K; the conversation cache is kept in 64-token pages as float32 or fp16, `--kv auto` falls back to fp16 and pages overflow to RAM when the card cannot hold the whole cache, and repeated prompt prefixes are reused across requests.
 
 | Unsloth build | Download | Notes |
 | --- | ---: | --- |

@@ -16820,24 +16820,34 @@ def install_flint(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
         model = menu[int(ask("Which size?", [str(i) for i in range(1, len(menu) + 1)], rec_idx, a.yes)) - 1]
     ok(f"size: {model}" + ("" if (a.model or local is not None) else "   (chosen for this PC)"))
     tag = run_tag(a, family, fdef, model)
-    cap = flint_fit.max_context_for(vram_gb, gpus=1)
-    ctxs = [c for c in flint_family.CONTEXTS if c <= cap]
+    kv_word = str(getattr(a, "kv", None) or flint_family.DEFAULT_KV).lower()
+    if kv_word not in flint_family.KV_FORMATS:
+        kv_word = flint_family.DEFAULT_KV
+    cap = flint_fit.max_context_for(vram_gb, gpus=1, kv=kv_word)
+    ctxs = [c for c in flint_family.CONTEXTS if c <= cap] or [flint_family.CONTEXTS[0]]
     default_ctx = max([c for c in ctxs if c <= flint_family.DEFAULT_CONTEXT] or [ctxs[0]])
     ctx = a.context or default_ctx
-    if a.context and int(a.context) > cap:
-        warn(f"context {a.context} exceeds this card's KV cache room ({cap}); using {cap}")
-        ctx = cap
+    if a.context:
+        asked = int(a.context)
+        probe = flint_fit.fit_row(model, vram_gb, ram_gib, context=asked, parallel=1, is_uma=is_uma,
+                                  sm_major=sm_major, gpus=n_gpus, backend=backend, kv=kv_word)
+        if not probe["feasible"]:
+            warn(f"context {asked} needs more memory than this PC has for the KV cache; using {cap}")
+            ctx = cap
+        else:
+            ctx = int(probe["context"])
+            if ctx != asked:
+                warn(f"context {asked} is rounded down to {ctx} tokens")
+            if probe["mode"] == "hybrid_kv":
+                warn(f"context {ctx} keeps part of the KV cache in RAM, so it may run slower")
     if not a.context and not a.yes:
         say()
-        say(f"  Context length = how much text the model can see at once (the KV cache lives in the card; {default_ctx // 1024}K by default):")
+        say(f"  Context length = how much text the model can see at once (the KV cache lives in the card and pages overflow to RAM; {default_ctx // 1024}K by default):")
         for i, c in enumerate(ctxs, 1):
             label = f"{c // 1048576}M" if c >= 1048576 and c % 1048576 == 0 else f"{c // 1024}K"
             say(f"  {i}) {label} tokens" + ("   (recommended)" if c == default_ctx else ""))
         ctx = ctxs[int(ask("Context?", [str(i) for i in range(1, len(ctxs) + 1)], str(ctxs.index(default_ctx) + 1), a.yes)) - 1]
     ok(f"context: {ctx} tokens")
-    kv_word = str(getattr(a, "kv", None) or flint_family.DEFAULT_KV).lower()
-    if kv_word not in flint_family.KV_FORMATS:
-        kv_word = flint_family.DEFAULT_KV
     pl = flint_fit.plan(vram_gb, ram_gib, build=model, context=ctx, parallel=1, is_uma=is_uma, sm_major=sm_major, gpus=n_gpus, kv=kv_word)
     say(f"  memory plan: {pl.note}")
 

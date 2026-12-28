@@ -20,6 +20,7 @@
 #include "flint_model.hpp"
 #include "flint_ref.hpp"
 #include "flint_quant_decode.hpp"
+#include "flint_serve.hpp"
 
 using namespace flint;
 
@@ -228,7 +229,7 @@ void fill_quant_bytes(Lcg& rng, uint32_t type, uint64_t n, Buf& out) {
 }
 
 void write_tiny_model(const std::string& path, bool all_full_attention, bool drop_router = false,
-                      uint32_t qtype = 0, uint32_t meta_qtype = 0, Dims d = kTiny) {
+                      uint32_t qtype = 0, uint32_t meta_qtype = 0, Dims d = kTiny, uint32_t context = 16) {
     const uint32_t H = d.H, DF = d.DF, EF = d.EF, SF = d.SF, E = d.E, HEADS = d.HEADS, KV = d.KV, HD = d.HD, V = d.V, L = d.L;
     Kvs k;
     k.add([](Buf& b, const std::string& key) { kv_str(b, key, "flint"); }, "general.architecture");
@@ -245,7 +246,7 @@ void write_tiny_model(const std::string& path, bool all_full_attention, bool dro
     k.add([=](Buf& b, const std::string& key) { kv_u32(b, key, HEADS); }, "flint.attention.head_count");
     k.add([=](Buf& b, const std::string& key) { kv_u32(b, key, KV); }, "flint.attention.head_count_kv");
     k.add([=](Buf& b, const std::string& key) { kv_u32(b, key, HD); }, "flint.attention.key_length");
-    k.add([](Buf& b, const std::string& key) { kv_u32(b, key, 16); }, "flint.context_length");
+    k.add([=](Buf& b, const std::string& key) { kv_u32(b, key, context); }, "flint.context_length");
     k.add([](Buf& b, const std::string& key) { kv_u32(b, key, 3); }, "flint.attention.sliding_window");
     k.add([](Buf& b, const std::string& key) { kv_f32(b, key, 10000.0f); }, "flint.rope.freq_base");
     k.add([](Buf& b, const std::string& key) { kv_f32(b, key, 1e-6f); }, "flint.attention.layer_norm_rms_epsilon");
@@ -759,6 +760,206 @@ void test_gpu_lane(const std::string& dir) {
     CHECK(threw);
 }
 
+// ---- the KV cache features: fp16 storage, the paged swap to RAM, and prefix reuse ---------------------
+
+// fp16 storage must halve the cache bytes, report itself, and stay close to the fp32 lane. The
+// cache is the only allocation that changes with the format, so the difference of device_bytes()
+// between two engines is exactly the cache saving.
+void test_kv_fp16(const std::string& dir) {
+    const std::string path = dir + "/tiny.gguf";
+    write_tiny_model(path, false);
+    Model m = Model::open(path);
+    std::vector<std::string> notes;
+    const Geometry g = geometry_from(m, notes);
+    const Weights w(m, g);
+
+    GpuOptions f32opt;
+    f32opt.max_positions = 16;
+    GpuEngine gpu32(m, w, f32opt);
+    CHECK(!gpu32.kv_fp16());
+
+    GpuOptions f16opt = f32opt;
+    f16opt.kv = KvFormat::Fp16;
+    GpuEngine gpu16(m, w, f16opt);
+    CHECK(gpu16.kv_fp16());
+
+    // The pool is padded to whole 64-token pages: 2 layers * 1 page * (K + V). fp16 halves it.
+    const size_t kv_width = g.kv_width();
+    const size_t pages = static_cast<size_t>(g.layers) * ((16 + 63) / 64);
+    CHECK(gpu32.device_bytes() - gpu16.device_bytes() == pages * 2 * 64 * kv_width * 4 / 2);
+
+    // Same tokens, logits within half-precision storage error of the fp32 lane.
+    double worst = 0.0;
+    for (uint32_t t : {1u, 2u, 3u, 4u, 5u, 6u}) {
+        const std::vector<float>& a = gpu32.forward(t);
+        const std::vector<float>& b = gpu16.forward(t);
+        CHECK(a.size() == b.size());
+        for (size_t i = 0; i < a.size() && i < b.size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(a[i]) - b[i]));
+    }
+    // K and V are rounded to half (~1e-3 relative), so the logits drift by a similar fraction.
+    // The tiny model's logits are of order 1; 0.05 catches any real lane bug with room to spare.
+    if (worst > 0.05) {
+        std::fprintf(stderr, "FAIL fp16 parity: worst %.6g\n", worst);
+        ++g_fail;
+    }
+    CHECK(gpu16.kv_device_pages() == gpu16.kv_total_pages());
+    CHECK(gpu16.kv_host_bytes() == 0);
+}
+
+// A tiny kv_device_bytes forces the cache into fewer device pages than the model needs: pages
+// evict to host RAM in LRU order and come back unchanged. This runs a context longer than one
+// page (64 tokens) so the attention window crosses page boundaries while it thrashes.
+void test_kv_paged(const std::string& dir) {
+    const std::string path = dir + "/tiny_long.gguf";
+    write_tiny_model(path, false, false, 0, 0, kTiny, 160);
+    Model m = Model::open(path);
+    std::vector<std::string> notes;
+    const Geometry g = geometry_from(m, notes);
+    const Weights w(m, g);
+
+    RefOptions ropt;
+    ropt.max_positions = 160;
+    Reference ref(m, w, ropt);
+
+    GpuOptions big;
+    big.max_positions = 160;
+    GpuEngine whole(m, w, big);
+    CHECK(whole.kv_device_pages() == whole.kv_total_pages());
+
+    // One page is 64 tokens * kv_width * 4 bytes (fp32) and holds K or V for one layer; the model
+    // has 6 pages (2 layers x 3). A budget of 2 fp32 pages = 4 fp16 pages is not enough for the
+    // whole cache either way, so auto falls to fp16 with 2 resident slots and the host store
+    // behind them: the full layer reads 3 pages a token with 2 resident.
+    const size_t page_bytes = 64 * static_cast<size_t>(g.kv_width()) * 4;
+    GpuOptions small = big;
+    small.kv_device_bytes = 2 * page_bytes;
+    GpuEngine paged(m, w, small);
+    CHECK(paged.kv_device_pages() < paged.kv_total_pages());
+    CHECK(paged.kv_device_pages() == 2);
+    CHECK(paged.kv_total_pages() == 6);
+    CHECK(paged.kv_fp16());
+
+    // The paged lane vs a full-resident fp16 engine over 70 tokens: the sliding layer's window
+    // moves across page borders (positions 62..65) and the full layer reads every page on every
+    // token. Same storage, same math: only the accumulation order differs.
+    GpuOptions f16whole = big;
+    f16whole.kv = KvFormat::Fp16;
+    GpuEngine whole16(m, w, f16whole);
+    CHECK(whole16.kv_fp16() && whole16.kv_device_pages() == whole16.kv_total_pages());
+    double worst = 0.0;
+    Lcg rng(77);
+    const std::vector<float> toks = rng.take(70);
+    bool spilled = false;
+    for (uint32_t i = 0; i < 70; ++i) {
+        const uint32_t t = static_cast<uint32_t>(std::fabs(toks[i]) * 15.0f);
+        const std::vector<float>& a = whole16.forward(t);
+        const std::vector<float>& b = paged.forward(t);
+        for (size_t j = 0; j < a.size() && j < b.size(); ++j) worst = std::max(worst, std::fabs(static_cast<double>(a[j]) - b[j]));
+        if (paged.kv_host_bytes() > 0) spilled = true;
+    }
+    if (worst > 1e-4) {
+        std::fprintf(stderr, "FAIL paged vs resident parity: worst %.6g\n", worst);
+        ++g_fail;
+    }
+    CHECK(spilled);
+    CHECK(paged.kv_host_bytes() > 0);
+    CHECK(paged.kv_host_bytes() <= paged.kv_total_pages() * 2 * page_bytes / 2);
+
+    // The same paged run against the fp32 reference: fp16 storage noise, the looser bound.
+    Reference ref16(m, w, ropt);
+    GpuOptions again = small;
+    GpuEngine paged2(m, w, again);
+    Lcg rng2(77);
+    const std::vector<float> toks2 = rng2.take(70);
+    double worst16 = 0.0;
+    for (uint32_t i = 0; i < 70; ++i) {
+        const uint32_t t = static_cast<uint32_t>(std::fabs(toks2[i]) * 15.0f);
+        const std::vector<float>& b = paged2.forward(t);
+        const std::vector<float>& a = ref16.forward(t);
+        for (size_t j = 0; j < a.size() && j < b.size(); ++j) worst16 = std::max(worst16, std::fabs(static_cast<double>(a[j]) - b[j]));
+    }
+    if (worst16 > 0.05) {
+        std::fprintf(stderr, "FAIL paged fp16 vs reference: worst %.6g\n", worst16);
+        ++g_fail;
+    }
+    CHECK(paged2.kv_host_bytes() > 0);
+}
+
+// rewind() keeps the KV cache below the position and drops the rest, so a divergent continuation
+// from a shared prefix equals the same tokens fed to a fresh engine.
+void test_rewind(const std::string& dir) {
+    const std::string path = dir + "/tiny.gguf";
+    write_tiny_model(path, false);
+    Model m = Model::open(path);
+    std::vector<std::string> notes;
+    const Geometry g = geometry_from(m, notes);
+    const Weights w(m, g);
+
+    GpuOptions opt;
+    opt.max_positions = 16;
+    GpuEngine gpu(m, w, opt);
+    for (uint32_t t : {1u, 2u, 3u, 4u}) gpu.forward(t);
+    CHECK(gpu.position() == 4);
+    gpu.rewind(2);
+    CHECK(gpu.position() == 2);
+
+    GpuEngine fresh(m, w, opt);
+    for (uint32_t t : {1u, 2u}) fresh.forward(t);
+
+    // The same continuation [3, 5] after the rewind vs on a fresh engine: identical inputs, so
+    // the logits agree to float noise (the cache below position 2 was written by the same tokens).
+    const std::vector<float>& a = gpu.forward(3);
+    const std::vector<float>& b = fresh.forward(3);
+    double worst = 0.0;
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(a[i]) - b[i]));
+    CHECK(worst < 1e-6);
+    const std::vector<float>& c = gpu.forward(5);
+    const std::vector<float>& d = fresh.forward(5);
+    worst = 0.0;
+    for (size_t i = 0; i < c.size() && i < d.size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(c[i]) - d[i]));
+    CHECK(worst < 1e-6);
+
+    // Rewinding forward is refused (the position is 4 here: two more forwards after the rewind).
+    bool threw = false;
+    try {
+        gpu.rewind(5);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+    // rewind(0) is reset(): the next request starts from position 0.
+    gpu.rewind(0);
+    CHECK(gpu.position() == 0);
+
+    // The paged lane rewinds too: pages of the dropped tail are stale but never read.
+    GpuOptions small = opt;
+    small.kv_device_bytes = 1;   // fewer than one page: every page swap goes through the host
+    GpuEngine paged(m, w, small);
+    CHECK(paged.kv_device_pages() < paged.kv_total_pages());
+    for (uint32_t t : {1u, 2u, 3u, 4u}) paged.forward(t);
+    paged.rewind(1);
+    const std::vector<float>& e = paged.forward(7);
+    GpuEngine pfresh(m, w, small);
+    pfresh.forward(1);
+    const std::vector<float>& f = pfresh.forward(7);
+    worst = 0.0;
+    for (size_t i = 0; i < e.size() && i < f.size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(e[i]) - f[i]));
+    CHECK(worst < 1e-6);
+}
+
+// The serve lane's reuse decision: how many prompt tokens a request continues from.
+void test_serve_resume_start() {
+    const std::vector<uint32_t> none;
+    CHECK(serve_detail::resume_start(none, {1, 2, 3}) == 0);
+    CHECK(serve_detail::resume_start({1, 2, 3}, none) == 0);
+    CHECK(serve_detail::resume_start({1, 2, 3}, {4, 5}) == 0);            // nothing in common
+    CHECK(serve_detail::resume_start({1, 2, 3}, {1, 2, 4}) == 2);        // common prefix of two
+    CHECK(serve_detail::resume_start({1, 2, 3}, {1, 2, 3}) == 2);        // whole prompt resident: the last token is read again
+    CHECK(serve_detail::resume_start({1, 2, 3, 4, 5}, {1, 2}) == 1);     // shorter prompt: one token short of it
+    CHECK(serve_detail::resume_start({1, 2, 3}, {1, 2, 3, 4, 5}) == 3);  // the resident part is the whole prefix
+    CHECK(serve_detail::resume_start({7}, {7}) == 0);                    // a one-token prompt has nothing to reuse
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -771,6 +972,10 @@ int main(int argc, char** argv) {
     test_geometry_and_roles(dir);
     test_reference(dir);
     test_gpu_lane(dir);
+    test_kv_fp16(dir);
+    test_kv_paged(dir);
+    test_rewind(dir);
+    test_serve_resume_start();
     test_quant_parity(dir);
     if (g_fail) {
         std::fprintf(stderr, "%d check(s) failed\n", g_fail);

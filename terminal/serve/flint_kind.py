@@ -2,7 +2,8 @@
 
 The engine speaks Strata's line protocol (`strata-flint --serve --model FILE --ctx N`): token ids in,
 token ids out; the tokenizer, chat template, reasoning split and tool-call parsing stay on this
-(Python) side.  The GPU lane streams the weights from the GGUF, one KV cache of the chosen context.
+(Python) side.  The GPU lane streams the weights from the GGUF and keeps one KV cache of the chosen
+context (fp32 or fp16 pages, with RAM paging when the card is too small).
 """
 from __future__ import annotations
 

@@ -1,4 +1,5 @@
-// flint_kernels.metal - float32 Metal kernels for the Flint lane.
+// flint_kernels.metal - float32 Metal kernels for the Flint lane, plus the half-reading attention
+// kernels of the fp16 KV cache.
 //
 // The host lane dequantizes each streamed GGUF row with the shared scalar decoder into a shared
 // float32 buffer, then runs these kernels. Keeping the dequantizer on the host means every GGUF
@@ -128,6 +129,32 @@ kernel void flint_attn_scores(device const float* q [[buffer(0)]],
     scores[ulong(h) * max_pos + j] = acc * inv_sqrt;
 }
 
+// The fp16 KV cache: same math as flint_attn_scores with the keys stored as IEEE half (converted
+// to float by the usual MSL arithmetic).
+kernel void flint_attn_scores_h(device const float* q [[buffer(0)]],
+                                device const half* K [[buffer(1)]],
+                                device float* scores [[buffer(2)]],
+                                constant uint& pos [[buffer(3)]],
+                                constant uint& first [[buffer(4)]],
+                                constant uint& heads [[buffer(5)]],
+                                constant uint& kv_heads [[buffer(6)]],
+                                constant uint& head_dim [[buffer(7)]],
+                                constant uint& kv_width [[buffer(8)]],
+                                constant uint& max_pos [[buffer(9)]],
+                                constant float& inv_sqrt [[buffer(10)]],
+                                uint tid [[thread_position_in_grid]]) {
+    const uint count = pos - first + 1;
+    if (tid >= heads * count) return;
+    const uint h = tid / count;
+    const uint j = first + (tid % count);
+    const uint kvh = h / (heads / kv_heads);
+    device const float* qh = q + ulong(h) * head_dim;
+    device const half* kj = K + ulong(j) * kv_width + ulong(kvh) * head_dim;
+    float acc = 0.0f;
+    for (uint i = 0; i < head_dim; ++i) acc += qh[i] * float(kj[i]);
+    scores[ulong(h) * max_pos + j] = acc * inv_sqrt;
+}
+
 kernel void flint_attn_softmax(device float* scores [[buffer(0)]],
                                device const float* sinks [[buffer(1)]],
                                constant uint& pos [[buffer(2)]],
@@ -172,6 +199,30 @@ kernel void flint_attn_output(device const float* probs [[buffer(0)]],
     for (uint j = first; j <= pos; ++j) {
         const float p = probs[ulong(h) * max_pos + j];
         acc += p * V[ulong(j) * kv_width + ulong(kvh) * head_dim + i];
+    }
+    out[tid] = acc;
+}
+
+// The fp16 KV cache: same math as flint_attn_output with the values stored as IEEE half.
+kernel void flint_attn_output_h(device const float* probs [[buffer(0)]],
+                                device const half* V [[buffer(1)]],
+                                device float* out [[buffer(2)]],
+                                constant uint& pos [[buffer(3)]],
+                                constant uint& first [[buffer(4)]],
+                                constant uint& heads [[buffer(5)]],
+                                constant uint& kv_heads [[buffer(6)]],
+                                constant uint& head_dim [[buffer(7)]],
+                                constant uint& kv_width [[buffer(8)]],
+                                constant uint& max_pos [[buffer(9)]],
+                                uint tid [[thread_position_in_grid]]) {
+    if (tid >= heads * head_dim) return;
+    const uint h = tid / head_dim;
+    const uint i = tid % head_dim;
+    const uint kvh = h / (heads / kv_heads);
+    float acc = 0.0f;
+    for (uint j = first; j <= pos; ++j) {
+        const float p = probs[ulong(h) * max_pos + j];
+        acc += p * float(V[ulong(j) * kv_width + ulong(kvh) * head_dim + i]);
     }
     out[tid] = acc;
 }

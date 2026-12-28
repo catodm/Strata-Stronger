@@ -421,8 +421,8 @@ const KV_GLIMMER_CHOICES = [
     { value: 'q4_0', label: 'Q4_0', detail: '4-bit symmetric global KV cache.' },
 ];
 const KV_FLINT_CHOICES = [
-    { value: 'auto', label: 'Automatic', detail: 'Automatic is the default.' },
-    { value: 'fp16', label: 'FP16', detail: 'FP16 asks for the 16-bit conversation cache format.' },
+    { value: 'auto', label: 'Automatic', detail: 'Automatic is the default: keeps the conversation cache in fp32 when it fits the card, otherwise uses fp16, and pages overflow to RAM.' },
+    { value: 'fp16', label: 'FP16', detail: 'FP16 stores the conversation cache as 16-bit halves, half the memory of fp32.' },
 ];
 /**
  * What a running job is doing, and nothing else: one line with the step, one small line with the numbers when there are any, a thin bar, and Stop as a

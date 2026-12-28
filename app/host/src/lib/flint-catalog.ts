@@ -8,7 +8,7 @@ export const FLINT_FAMILY_ID = 'flint';
 export const FLINT_ROW_KEYS = [
   'build', 'recommended', 'recommended_build', 'mode', 'words', 'placement', 'unified',
   'context', 'contexts', 'parallel', 'parallel_choices', 'parallel_max',
-  'kv', 'kv_choices', 'feasible', 'backend', 'shipped', 'backend_words', 'cards', 'weight_gb',
+  'kv', 'kv_format', 'kv_paged', 'kv_choices', 'feasible', 'backend', 'shipped', 'backend_words', 'cards', 'weight_gb',
 ] as const;
 
 export const FLINT_ORDER = [
@@ -16,7 +16,7 @@ export const FLINT_ORDER = [
   'UD-Q4_K_XL', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'Q8_0', 'BF16',
 ] as const;
 
-/** The context choices of flint_family.CONTEXTS (the KV cache is allocated for the whole context). */
+/** The context choices of flint_family.CONTEXTS (the KV cache is kept in 64-token pages as fp32 or fp16, with RAM overflow). */
 export const FLINT_CONTEXTS: readonly number[] = Object.freeze([4096, 8192, 16384, 32768, 65536]);
 
 export function flintRank(model: string, offered?: boolean): number {

@@ -128,6 +128,40 @@ FLINT_HD inline flint_acc softmax_with_sink(float* scores, uint32_t n, float sin
     return has_sink ? static_cast<flint_acc>(1) - sink_exp / denom : static_cast<flint_acc>(1);
 }
 
+// Round-to-nearest-even float32 -> IEEE half. A finite value that overflows the half range clamps
+// to the largest finite half, so a stored key or value never turns into an infinity that would
+// poison the attention softmax (an input infinity or NaN keeps its kind). Shared by the GPU
+// kernels (KV cache store) and the Metal lane's host-side store.
+FLINT_HD inline uint16_t f32_to_f16(float f) {
+    uint32_t bits;
+    FLINT_MEMCPY(&bits, &f, sizeof(bits));
+    const uint16_t sign = static_cast<uint16_t>((bits >> 16) & 0x8000u);
+    const uint32_t exp = (bits >> 23) & 0xffu;
+    const uint32_t man = bits & 0x7fffffu;
+    if (exp == 0xffu) {
+        if (man == 0) return static_cast<uint16_t>(sign | 0x7c00u);   // +/- infinity stays one
+        return static_cast<uint16_t>(sign | 0x7e00u);                  // a NaN stays a NaN
+    }
+    if (exp == 0) return sign;                                         // a float32 subnormal rounds to signed zero
+    const int e = static_cast<int>(exp) - 127 + 15;
+    if (e >= 0x1f) return static_cast<uint16_t>(sign | 0x7bffu);       // overflow clamps to the largest finite half
+    if (e <= 0) {
+        if (e < -10) return sign;
+        const uint32_t m = man | 0x800000u;
+        const int shift = 14 - e;
+        uint32_t h = m >> shift;
+        const uint32_t rem = m & ((1u << shift) - 1u);
+        const uint32_t mid = 1u << (shift - 1);
+        if (rem > mid || (rem == mid && (h & 1u))) ++h;                 // round to nearest even
+        return static_cast<uint16_t>(sign | h);
+    }
+    uint32_t h = (static_cast<uint32_t>(e) << 10) | (man >> 13);
+    const uint32_t rem = man & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (h & 1u))) ++h;
+    if ((h & 0x7c00u) == 0x7c00u) return static_cast<uint16_t>(sign | 0x7bffu);
+    return static_cast<uint16_t>(sign | h);
+}
+
 struct RouteWeight {
     uint32_t expert = 0;
     float weight = 0.0f;

@@ -8,6 +8,11 @@
 // --info is the tool that closes the open questions about the flint GGUF layout: it prints every
 // metadata key, every tensor name, which role each tensor was matched to, and what could not be
 // matched. Nothing is written and no tensor payload is read.
+//
+// --kv picks the KV cache storage: auto (the default) keeps float32 while the whole cache fits
+// the device, else switches to IEEE half, else keeps half on the device and pages the rest to
+// RAM; fp16 always stores IEEE half. --kv-mem N (MiB) caps the device-side KV pool early, which
+// is how the paged path can be exercised on a card with room to spare.
 
 #include <algorithm>
 #include <cstdio>
@@ -41,7 +46,7 @@ void usage() {
                  "  strata-flint --ref FILE --tokens 1,2,3 [--gen N] [--top K] [--positions N]\n"
                  "  strata-flint --gpu FILE --tokens 1,2,3 [--gen N] [--top K] [--positions N]\n"
                  "  strata-flint --parity FILE --tokens 1,2,3 [--tol 2e-3]\n"
-                 "  strata-flint --serve --model FILE [--ctx N] [--parallel 1] [--kv auto|fp16]\n"
+                 "  strata-flint --serve --model FILE [--ctx N] [--parallel 1] [--kv auto|fp16] [--kv-mem N]\n"
                  "              [--rope half|interleaved] [--softcap X] [--verbose]\n"
                  "\n"
                  "  --info       print the header, metadata, geometry and tensor-role coverage\n"
@@ -55,6 +60,8 @@ void usage() {
                  "  --positions  position limit of the reference lane (default: the model's context)\n"
                  "  --rope       RoPE pairing: half (default) or interleaved\n"
                  "  --softcap    logits soft cap, 0 = none (default)\n"
+                 "  --kv         KV cache storage for the GPU lane: auto (default) or fp16\n"
+                 "  --kv-mem N   cap the device-side KV pool at N MiB (default: take what the device has left)\n"
                  "  --serve      serve mode: Strata engine line protocol on stdin/stdout (for serve/server.py)\n"
                  "  --model      model file for --serve (same as the positional FILE)\n"
                  "  --ctx N      context length used by --serve (default: the model's context)\n"
@@ -323,10 +330,23 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--kv") {
             const std::string v = value("--kv");
-            if (v != "auto" && v != "fp16") {
+            if (v == "auto") {
+                gopt.kv = KvFormat::Auto;
+            } else if (v == "fp16") {
+                gopt.kv = KvFormat::Fp16;
+            } else {
                 std::fprintf(stderr, "strata-flint: --kv %s is not supported (only auto and fp16)\n", v.c_str());
                 return 1;
             }
+        } else if (a == "--kv-mem") {
+            const std::string v = value("--kv-mem");
+            char* end = nullptr;
+            const double mib = std::strtod(v.c_str(), &end);
+            if (end == v.c_str() || *end != '\0' || !(mib >= 0.0 && mib <= 1e9)) {
+                std::fprintf(stderr, "--kv-mem takes a size in MiB (>= 0)\n");
+                return 1;
+            }
+            gopt.kv_device_bytes = static_cast<size_t>(mib * (1024.0 * 1024.0));
         } else if (a == "--gpus") {
             if (std::strtoul(value("--gpus").c_str(), nullptr, 10) > 1) {
                 std::fprintf(stderr, "strata-flint: --gpus > 1 is not supported yet\n");
@@ -392,7 +412,11 @@ int main(int argc, char** argv) {
         if (info) return cmd_info(path);
         if (ref) return cmd_ref(path, tokens, gen, top, opt);
         if (gpu) return cmd_gpu(path, tokens, gen, top, gopt);
-        if (serve) return flint_serve(path, serve_ctx, verbose);
+        if (serve) {
+            GpuOptions sopt = gopt;
+            sopt.max_positions = serve_ctx;   // 0 = the model's own context, as before
+            return flint_serve(path, sopt);
+        }
         return cmd_parity(path, tokens, top, tol, gopt);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "strata-flint: %s\n", e.what());

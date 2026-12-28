@@ -4,18 +4,23 @@
 // with text pipes and talks to it in lines; the tokenizer, the chat template, tool-call parsing
 // and the HTTP APIs stay in Python (ids in, ids out).
 //
-//   stdout, at start:   INFO engine=strata-flint-serve-0 arch=flint backend=<cuda|hip|sycl|metal|host emulation> model=... layers=N vocab=N
+//   stdout, at start:   INFO engine=strata-flint-serve-0 arch=flint backend=<cuda|hip|sycl|metal|host emulation> kv=<fp32|fp16> model=... layers=N vocab=N
 //                       READY <max_context> stop
 //   stdin, per request: GEN <max_new> [temperature=F top_p=F top_k=N min_p=F seed=N ignore_eos=0|1] id,id,...
-//   stdout, per request: PP <done> <total> <ms> <tok/s>   (prompt read, every few tokens)
+//   stdout, per request: [RESUME n]                        (the reused prefix, before the first PP)
+//                        PP <done> <total> <ms> <tok/s>   (prompt read; done counts the reused prefix too)
 //                        T <id>                           (one line per generated token)
-//                        DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <stop|length|stopped> 0 0 0
+//                        DONE <made> <prompt_tokens> <prompt_ms> <decode_ms> <stop|length|stopped> 0 0 <reused>
 //   stdin, any time:    STOP (end the running request at the next token boundary: DONE ... stopped)
 //                       QUIT (or EOF: exit)
 //   errors:             ERR <text> (the engine stays up)
 //
-// Like the other Strata engine line protocols the engine is started once and keeps its KV cache;
-// every request starts from position 0 after `GpuEngine::reset()`.  Unknown GEN keys are ignored.
+// Like the other Strata engine line protocols the engine is started once and keeps its KV cache.
+// A request whose ids share a prefix with what is resident continues from there: the cache is
+// rewound to the longest common prefix (one token short of the prompt when the whole prompt is
+// resident, because the last token's logits are needed for sampling), the rest is read again and
+// RESUME n says how many tokens were not. Anything else rewinds to 0, which is what reset() did.
+// Unknown GEN keys are ignored.
 
 #pragma once
 
@@ -111,20 +116,29 @@ inline uint32_t sample_token(const std::vector<float>& logits, double temperatur
     return order[last];
 }
 
+// The number of prompt tokens a new request can continue from: the longest common prefix of the
+// resident sequence and the new ids, one token short of the prompt when the whole prompt is
+// already resident (the logits of its last token are needed to sample, so that one is read again).
+inline uint32_t resume_start(const std::vector<uint32_t>& resident, const std::vector<uint32_t>& ids) {
+    if (resident.empty() || ids.empty()) return 0;
+    size_t common = 0;
+    const size_t m = std::min(resident.size(), ids.size());
+    while (common < m && resident[common] == ids[common]) ++common;
+    return static_cast<uint32_t>(std::min(common, ids.size() - 1));
+}
+
 }  // namespace serve_detail
 
 // Runs the line protocol until EOF / QUIT. Returns the process exit code (0 on a clean exit).
-inline int flint_serve(const std::string& path, uint32_t context, bool verbose) {
+inline int flint_serve(const std::string& path, const GpuOptions& options) {
     Model model = Model::open(path);
     std::vector<std::string> notes;
     const Geometry g = geometry_from(model, notes);
     for (const std::string& p : g.problems()) std::fprintf(stderr, "geometry problem: %s\n", p.c_str());
     const Weights weights(model, g);
 
-    GpuOptions opt;
-    opt.max_positions = context ? context : g.context;
+    GpuOptions opt = options;
     if (opt.max_positions == 0 || opt.max_positions > g.context) opt.max_positions = g.context;
-    opt.verbose = verbose;
     GpuEngine gpu(model, weights, opt);
     const uint32_t max_ctx = opt.max_positions;
 
@@ -133,8 +147,8 @@ inline int flint_serve(const std::string& path, uint32_t context, bool verbose) 
         eos = static_cast<uint32_t>(model.meta_u64("tokenizer.ggml.eos_token_id", 0));
     }
 
-    std::printf("INFO engine=strata-flint-serve-0 arch=flint backend=%s model=%s layers=%u vocab=%u\n", gpu.backend(),
-                path.c_str(), g.layers, g.vocab);
+    std::printf("INFO engine=strata-flint-serve-0 arch=flint backend=%s kv=%s model=%s layers=%u vocab=%u\n", gpu.backend(),
+                gpu.kv_fp16() ? "fp16" : "fp32", path.c_str(), g.layers, g.vocab);
     std::printf("READY %u stop\n", max_ctx);
     std::fflush(stdout);
 
@@ -184,6 +198,7 @@ inline int flint_serve(const std::string& path, uint32_t context, bool verbose) 
     });
 
     int exit_code = 0;
+    std::vector<uint32_t> seq;   // the tokens resident in the KV cache, in order
     for (;;) {
         Cmd cmd;
         {
@@ -294,19 +309,31 @@ inline int flint_serve(const std::string& path, uint32_t context, bool verbose) 
             return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
         };
 
-        gpu.reset();
+        // Prefix reuse: continue from the longest common prefix of the resident sequence and this
+        // prompt. One token short of the prompt when the whole prompt is resident, so the logits
+        // of its last token are produced again; RESUME n tells the server what was not read.
+        const uint32_t start = serve_detail::resume_start(seq, ids);
+        if (start < gpu.position()) gpu.rewind(start);
+        if (start > 0) {
+            std::printf("RESUME %u\n", start);
+            std::fflush(stdout);
+        }
+        seq.assign(ids.begin(), ids.begin() + start);   // the resident prefix of this request
+
         bool failed = false, cancelled = false;
         try {
             const size_t total = ids.size();
-            for (size_t i = 0; i < total; ++i) {
+            for (size_t i = start; i < total; ++i) {
                 if (stopped()) {
                     cancelled = true;
                     break;
                 }
                 gpu.forward(ids[i]);
+                seq.push_back(ids[i]);
                 if ((i + 1) % 8 == 0 || i + 1 == total) {
                     const double ms = elapsed_ms(t_start);
-                    const double tps = ms > 0.0 ? static_cast<double>(i + 1) * 1000.0 / ms : 0.0;
+                    const double read = static_cast<double>(i + 1 - start);
+                    const double tps = ms > 0.0 ? read * 1000.0 / ms : 0.0;
                     std::printf("PP %zu %zu %.2f %.2f\n", i + 1, total, ms, tps);
                     std::fflush(stdout);
                 }
@@ -319,7 +346,7 @@ inline int flint_serve(const std::string& path, uint32_t context, bool verbose) 
         const double prompt_ms = elapsed_ms(t_start);
         if (failed) continue;
         if (cancelled) {
-            std::printf("DONE 0 %zu %.2f 0.00 stopped 0 0 0\n", ids.size(), prompt_ms);
+            std::printf("DONE 0 %zu %.2f 0.00 stopped 0 0 %u\n", ids.size(), prompt_ms, start);
             std::fflush(stdout);
             continue;
         }
@@ -343,17 +370,20 @@ inline int flint_serve(const std::string& path, uint32_t context, bool verbose) 
                     finish = "stop";
                     break;
                 }
-                if (i + 1 < max_new) gpu.forward(next);
+                if (i + 1 < max_new) {
+                    gpu.forward(next);
+                    seq.push_back(next);
+                }
             }
         } catch (const std::exception& e) {
             std::printf("ERR %s\n", e.what());
             std::fflush(stdout);
-            std::printf("DONE %u %zu %.2f %.2f stopped 0 0 0\n", made, ids.size(), prompt_ms, elapsed_ms(decode_start));
+            std::printf("DONE %u %zu %.2f %.2f stopped 0 0 %u\n", made, ids.size(), prompt_ms, elapsed_ms(decode_start), start);
             std::fflush(stdout);
             continue;
         }
         const double decode_ms = elapsed_ms(decode_start);
-        std::printf("DONE %u %zu %.2f %.2f %s 0 0 0\n", made, ids.size(), prompt_ms, decode_ms, finish);
+        std::printf("DONE %u %zu %.2f %.2f %s 0 0 %u\n", made, ids.size(), prompt_ms, decode_ms, finish, start);
         std::fflush(stdout);
     }
 

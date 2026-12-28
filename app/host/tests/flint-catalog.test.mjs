@@ -59,7 +59,8 @@ test('Flint server constants match Python flint_family.py and flint_fit.py', () 
   assert.ok(pyFam.includes('CONTEXTS = (4096, 8192, 16384, 32768, 65536)'));
   assert.ok(pyFam.includes('KV_FORMATS = ("auto", "fp16")'));
   assert.ok(pyFam.includes('DEFAULT_KV = "auto"'));
-  assert.ok(pyFit.includes('KV_BYTES_PER_TOKEN = fam.LAYERS * fam.KV_HEADS * fam.HEAD_DIM * 4 * 2'));
+  assert.ok(pyFit.includes('"fp32": fam.LAYERS * fam.KV_HEADS * fam.HEAD_DIM * 4 * 2'));
+  assert.ok(pyFit.includes('"fp16": fam.LAYERS * fam.KV_HEADS * fam.HEAD_DIM * 2 * 2'));
   assert.ok(pyFam.includes('"windows-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False}'));
   assert.ok(pyFam.includes('"linux-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False}'));
   assert.ok(pyFam.includes('"macos-arm64": {"cuda": False, "hip": False, "sycl": False, "metal": True}'));
@@ -72,7 +73,7 @@ test('Flint server constants match Python flint_family.py and flint_fit.py', () 
   const m = /export const FLINT_ROW_KEYS = \[([\s\S]*?)\] as const;/.exec(tsCat);
   assert.ok(m, 'FLINT_ROW_KEYS found in flint-catalog.ts');
   const keys = [...m[1].matchAll(/'([^']+)'/g)].map(x => x[1]);
-  assert.equal(keys.length, 20);
+  assert.equal(keys.length, 22);
   for (const k of keys) assert.ok(pyFit.includes(`"${k}":`), `flint_fit.py fit_row missing key ${k}`);
 });
 

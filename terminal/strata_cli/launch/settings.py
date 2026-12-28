@@ -684,15 +684,16 @@ def check_flint(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | Non
             parallel=int(s.parallel or 1),
             is_uma=bool(unified or backend == "metal"),
             gpus=n_gpus, backend=backend,
+            kv=s.kv if s.kv in flint_family.KV_FORMATS else None,
         )
         if not row["feasible"]:
             out.append(Notice("warn", f"Recursive Flint v1.1 {build}: the conversation cache at {context_label(int(row['context']))} does not fit in this computer's video memory and RAM.",
                               "Try a shorter context, a smaller build or a card with more memory."))
         elif row["mode"] == "hybrid_kv":
-            out.append(Notice("warn", f"Recursive Flint v1.1 {build}: part of the conversation cache at {context_label(int(row['context']))} is kept in RAM, so it may run slower.",
+            out.append(Notice("warn", f"Recursive Flint v1.1 {build}: part of the conversation cache at {context_label(int(row['context']))} is paged in RAM, so it may run slower.",
                               "A shorter context or a card with more memory keeps the whole cache in video memory."))
         if s.context and int(s.context) > int(row["context"]):
-            out.append(Notice("warn", f"{context_label(int(s.context))} is more than this card holds for Flint v1.1's conversation cache; setup uses {context_label(int(row['context']))}.",
+            out.append(Notice("warn", f"{context_label(int(s.context))} is more than Flint v1.1's largest setup choice; setup uses {context_label(int(row['context']))}.",
                               "Pick a shorter context or a card with more video memory."))
     except Exception:                                         # noqa: BLE001 - a plan that cannot be worked out stays silent rather than wrong
         return out

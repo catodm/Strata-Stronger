@@ -3,8 +3,8 @@
 
 Supports Windows/Linux NVIDIA CUDA 12 & 13 (plus DGX Spark linux-aarch64 CUDA 13), Windows/Linux
 AMD ROCm/HIP, Windows/Linux Intel oneAPI SYCL, and macOS Apple Metal (macos-arm64). Local only:
-nothing is uploaded or signed here. HIP, SYCL and Metal are implemented but have not been
-hardware-validated in this build.
+nothing is uploaded or signed here. The HIP lane has passed the engine test suite on a Radeon 780M
+(Linux); other AMD cards and the SYCL and Metal lanes have not been hardware-tested.
 
     python tools/packaging/flint/build.py --backend cuda --variant cuda13 --dry-run
     python tools/packaging/flint/build.py --backend cuda --variant cuda12 --platform windows-x86_64 --dry-run
@@ -249,7 +249,10 @@ def make_plan(
         cmake_archs = hip_archs or HIP_VARIANTS.get(variant, HIP_ARCHS)
         manifest_archs = manifest_hip_archs(cmake_archs)
         toolkit = "rocm"
-        notes.append("AMD ROCm/HIP package (implemented, not hardware-validated)")
+        if platform.startswith("linux"):
+            notes.append("AMD ROCm/HIP package (engine test suite passed on Radeon 780M; other AMD cards not hardware-validated)")
+        else:
+            notes.append("AMD ROCm/HIP package (implemented, not hardware-validated on Windows)")
         cfg = [
             "cmake", "-G", "Ninja", "-S", str(src), "-B", str(build),
             *release_flags(platform),
@@ -279,7 +282,7 @@ def make_plan(
     else:  # metal
         manifest_archs = ["apple-gpu"]
         toolkit = "xcode-clt"
-        notes.append("Apple Metal package (implemented, not hardware-validated)")
+        notes.append("Apple Metal package (implemented, not compiled or hardware-validated)")
         cfg = [
             "cmake", "-G", "Ninja", "-S", str(src), "-B", str(build),
             *release_flags(platform),

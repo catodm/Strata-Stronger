@@ -7,7 +7,8 @@
 #   -DSTRATA_ENABLE_SYCL=ON  Intel oneAPI SYCL  (Windows / Linux x86_64)
 #   -DSTRATA_ENABLE_METAL=ON Apple Metal        (macOS arm64)
 # With no GPU lane selected the same code runs in host emulation mode (used by the tests).
-# The HIP, SYCL and Metal lanes are written from scratch and are not hardware-validated in this build.
+# The HIP, SYCL and Metal lanes are written from scratch. HIP has passed the engine test suite on a
+# Radeon 780M (Linux); the SYCL and Metal lanes are not hardware-validated in this build.
 # Nothing here links ggml or llama.cpp.
 
 cmake_minimum_required(VERSION 3.24)

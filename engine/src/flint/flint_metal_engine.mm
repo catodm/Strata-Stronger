@@ -7,6 +7,13 @@
 // elementwise, RoPE, attention) live in metal/flint_kernels.metal and are compiled at start-up
 // from the embedded source. All device buffers use MTLResourceStorageModeShared (unified memory),
 // so host reads/writes and command-buffer dispatch see the same bytes.
+//
+// The KV cache: --kv fp16 stores keys and values as IEEE half (converted on the host by the shared
+// f32_to_f16 and read back by half-reading attention kernels); --kv auto keeps float32 while the
+// whole cache fits the device's recommended working set, else switches to half. Apple Silicon has
+// one memory pool, so there is no separate RAM to spill pages to: the cache stays resident in one
+// piece (the CUDA/HIP/SYCL lane's paged swap has no Metal counterpart yet) and rewind() is what
+// the serve lane's prefix reuse uses.
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -75,9 +82,10 @@ struct GpuEngine::Impl {
     id<MTLCommandQueue> queue_ = nil;
     id<MTLComputePipelineState> p_squares_ = nil, p_sum_ = nil, p_rmsnorm_ = nil, p_matvec_ = nil;
     id<MTLComputePipelineState> p_swiglu_ = nil, p_axpy_ = nil, p_softcap_ = nil, p_rope_ = nil;
-    id<MTLComputePipelineState> p_scores_ = nil, p_softmax_ = nil, p_attn_out_ = nil;
+    id<MTLComputePipelineState> p_scores_ = nil, p_scores_h_ = nil, p_softmax_ = nil, p_attn_out_ = nil, p_attn_out_h_ = nil;
     std::vector<Binding> bindings_;
     size_t device_bytes_ = 0;
+    bool kv_fp16_ = false;   // the cache's actual storage, picked in the constructor
 
     std::unique_ptr<MetalBuffer> d_x_, d_h_, d_q_, d_k_, d_v_, d_attn_, d_o_, d_f_;
     std::unique_ptr<MetalBuffer> d_gate_, d_up_, d_act_, d_down_, d_scratch_, d_sum_, d_normw_, d_router_, d_sinks_;
@@ -111,8 +119,10 @@ struct GpuEngine::Impl {
         p_softcap_ = make_pipeline(dev_, lib, "flint_softcap");
         p_rope_ = make_pipeline(dev_, lib, "flint_rope");
         p_scores_ = make_pipeline(dev_, lib, "flint_attn_scores");
+        p_scores_h_ = make_pipeline(dev_, lib, "flint_attn_scores_h");
         p_softmax_ = make_pipeline(dev_, lib, "flint_attn_softmax");
         p_attn_out_ = make_pipeline(dev_, lib, "flint_attn_output");
+        p_attn_out_h_ = make_pipeline(dev_, lib, "flint_attn_output_h");
 
         const size_t H = g_.hidden;
         const size_t q = static_cast<size_t>(g_.heads) * g_.head_dim;
@@ -138,8 +148,36 @@ struct GpuEngine::Impl {
         d_sinks_ = make(g_.heads);
         d_logits_ = make(g_.vocab);
         d_scores_ = make(static_cast<size_t>(g_.heads) * opt_.max_positions);
-        d_kcache_ = make(static_cast<size_t>(g_.layers) * opt_.max_positions * kv);
-        d_vcache_ = make(static_cast<size_t>(g_.layers) * opt_.max_positions * kv);
+
+        // KV cache storage. An explicit byte cap is honoured as a format choice only (fp32 cache
+        // up to the cap, else half): unified memory has no second pool to spill pages into. Auto
+        // keeps float32 while the whole cache fits the recommended working set, else goes half.
+        const size_t cache_rows = static_cast<size_t>(g_.layers) * opt_.max_positions * kv;
+        const size_t cache_f32 = cache_rows * sizeof(float);
+        const size_t cache_f16 = cache_rows * sizeof(uint16_t);
+        size_t budget = 0;
+        if (opt_.kv_device_bytes > 0) {
+            budget = opt_.kv_device_bytes;
+        } else {
+            const size_t recommended = static_cast<size_t>(dev_.recommendedMaxWorkingSetSize);
+            budget = recommended > device_bytes_ ? recommended - device_bytes_ : 0;
+        }
+        if (opt_.kv == KvFormat::Fp16) {
+            kv_fp16_ = true;
+        } else {
+            kv_fp16_ = cache_f32 > budget;
+        }
+        if (kv_fp16_) {
+            d_kcache_ = std::make_unique<MetalBuffer>(dev_, cache_f16);
+            d_vcache_ = std::make_unique<MetalBuffer>(dev_, cache_f16);
+        } else {
+            d_kcache_ = std::make_unique<MetalBuffer>(dev_, cache_f32);
+            d_vcache_ = std::make_unique<MetalBuffer>(dev_, cache_f32);
+        }
+        device_bytes_ += d_kcache_->size() + d_vcache_->size();
+        bindings_.push_back({static_cast<const uint8_t*>(d_kcache_->data()), d_kcache_->size(), d_kcache_->buf});
+        bindings_.push_back({static_cast<const uint8_t*>(d_vcache_->data()), d_vcache_->size(), d_vcache_->buf});
+
         d_wbuf_ = std::make_unique<MetalBuffer>(dev_, opt_.staging_bytes);
         device_bytes_ += d_wbuf_->size();
         d_sactpad_ = make(g_.shared_expert_ffn);
@@ -255,8 +293,10 @@ struct GpuEngine::Impl {
         const uint32_t kv_width = g_.kv_width();
         const uint32_t max_pos = opt_.max_positions;
         const size_t layer_off = static_cast<size_t>(layer) * max_pos * kv_width;
-        const float* K = static_cast<const float*>(d_kcache_->data()) + layer_off;
-        const float* V = static_cast<const float*>(d_vcache_->data()) + layer_off;
+        const uint8_t* K = static_cast<const uint8_t*>(d_kcache_->data()) +
+                           layer_off * (kv_fp16_ ? sizeof(uint16_t) : sizeof(float));
+        const uint8_t* V = static_cast<const uint8_t*>(d_vcache_->data()) +
+                           layer_off * (kv_fp16_ ? sizeof(uint16_t) : sizeof(float));
         float* scores = static_cast<float*>(d_scores_->data());
         const float inv_sqrt = 1.0f / std::sqrt(static_cast<float>(d));
         uint32_t has_sink = 0;
@@ -264,7 +304,8 @@ struct GpuEngine::Impl {
             load_row(m_, *st, 0, static_cast<float*>(d_sinks_->data()));
             has_sink = 1;
         }
-        dispatch(p_scores_, static_cast<NSUInteger>(heads) * count, [&](id<MTLComputeCommandEncoder> enc) {
+        dispatch(kv_fp16_ ? p_scores_h_ : p_scores_, static_cast<NSUInteger>(heads) * count,
+                 [&](id<MTLComputeCommandEncoder> enc) {
             bind_ptr(enc, d_q, 0);
             bind_ptr(enc, K, 1);
             bind_ptr(enc, scores, 2);
@@ -286,7 +327,8 @@ struct GpuEngine::Impl {
             bind_const(enc, max_pos, 5);
             bind_const(enc, has_sink, 6);
         });
-        dispatch(p_attn_out_, static_cast<NSUInteger>(heads) * d, [&](id<MTLComputeCommandEncoder> enc) {
+        dispatch(kv_fp16_ ? p_attn_out_h_ : p_attn_out_, static_cast<NSUInteger>(heads) * d,
+                 [&](id<MTLComputeCommandEncoder> enc) {
             bind_ptr(enc, scores, 0);
             bind_ptr(enc, V, 1);
             bind_ptr(enc, d_out, 2);
@@ -429,8 +471,18 @@ struct GpuEngine::Impl {
 
             const size_t layer_off = static_cast<size_t>(l) * opt_.max_positions * kv_width;
             const size_t slot = static_cast<size_t>(pos_) * kv_width;
-            std::memcpy(static_cast<float*>(d_kcache_->data()) + layer_off + slot, k, static_cast<size_t>(kv_width) * sizeof(float));
-            std::memcpy(static_cast<float*>(d_vcache_->data()) + layer_off + slot, v, static_cast<size_t>(kv_width) * sizeof(float));
+            if (kv_fp16_) {
+                // Shared storage conversion (flint_math.hpp): the cache holds IEEE half.
+                uint16_t* kc = static_cast<uint16_t*>(d_kcache_->data()) + layer_off + slot;
+                uint16_t* vc = static_cast<uint16_t*>(d_vcache_->data()) + layer_off + slot;
+                for (uint32_t i = 0; i < kv_width; ++i) {
+                    kc[i] = f32_to_f16(k[i]);
+                    vc[i] = f32_to_f16(v[i]);
+                }
+            } else {
+                std::memcpy(static_cast<float*>(d_kcache_->data()) + layer_off + slot, k, static_cast<size_t>(kv_width) * sizeof(float));
+                std::memcpy(static_cast<float*>(d_vcache_->data()) + layer_off + slot, v, static_cast<size_t>(kv_width) * sizeof(float));
+            }
 
             attention(l, q, static_cast<float*>(d_attn_->data()));
             matvec(need(Role::O, l), H, 0, static_cast<const float*>(d_attn_->data()), static_cast<float*>(d_o_->data()));
@@ -473,6 +525,11 @@ GpuEngine::~GpuEngine() = default;
 
 void GpuEngine::reset() { impl_->pos_ = 0; }
 
+void GpuEngine::rewind(uint32_t position) {
+    if (position > impl_->pos_) throw std::runtime_error("cannot rewind past the current position");
+    impl_->pos_ = position;
+}
+
 const std::vector<float>& GpuEngine::forward(uint32_t token) { return impl_->forward(token); }
 
 uint32_t GpuEngine::position() const { return impl_->pos_; }
@@ -490,5 +547,19 @@ uint32_t GpuEngine::greedy() const {
 const char* GpuEngine::backend() const { return "metal"; }
 
 size_t GpuEngine::device_bytes() const { return impl_->device_bytes_; }
+
+// The Metal cache is one resident piece (no paged swap on unified memory), so the page counts of
+// the other lanes are reported with every page resident and nothing in host RAM.
+bool GpuEngine::kv_fp16() const { return impl_->kv_fp16_; }
+
+size_t GpuEngine::kv_device_pages() const { return kv_total_pages(); }
+
+size_t GpuEngine::kv_total_pages() const {
+    constexpr uint32_t kPageTokens = 64;   // the same page size as the CUDA/HIP/SYCL lane
+    const uint32_t per_layer = (impl_->opt_.max_positions + kPageTokens - 1) / kPageTokens;
+    return static_cast<size_t>(impl_->g_.layers) * per_layer;
+}
+
+size_t GpuEngine::kv_host_bytes() const { return 0; }
 
 }  // namespace flint

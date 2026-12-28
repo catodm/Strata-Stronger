@@ -980,7 +980,7 @@ class Strata:
                 "glimmer": True, "footprint_gb": foot, "format": "gguf", "offered": model in d["models"],
                 "credit": glimmer_family.BUILD_CREDIT.get(model)}
 
-    def flint_fit_row(self, build, ram, usable, ctx: int | None = None, vision: bool = True) -> dict | None:
+    def flint_fit_row(self, build, ram, usable, ctx: int | None = None, vision: bool = True, kv: str | None = None) -> dict | None:
         """Where Recursive Flint / Flint v1.1 `build` fits on this PC (strata_control/flint_fit.py)."""
         if ram is None:
             return None
@@ -1011,6 +1011,7 @@ class Strata:
             context=int(ctx or flint_family.DEFAULT_CONTEXT),
             is_uma=is_uma, sm_major=sm_major, gpus=n_gpus,
             backend=backend, feed=self.nemochonk_feed(),
+            kv=kv if kv in flint_family.KV_FORMATS else None,
         )
 
     def flint_size(self, family, model) -> dict | None:
@@ -1024,7 +1025,7 @@ class Strata:
         foot = flint_fit.memory_gb(model)
         return {"about": known[model]["about"], "download_gb": round(dl_bytes / 1e9, 1), "ram_gb": known[model]["ram_gb"],
                 "arena_gb": foot, "vision": False, "engine": None, "families": (family,),
-                "context_fit": {"bytes_per_token": flint_fit.KV_BYTES_PER_TOKEN, "fixed_gb": flint_fit.KV_RESERVE_GIB},
+                "context_fit": {"bytes_per_token": flint_fit.KV_BYTES_PER_TOKEN["fp16"], "fixed_gb": flint_fit.KV_RESERVE_GIB},
                 "flint": True, "footprint_gb": foot, "format": "gguf", "offered": True,
                 "credit": flint_family.BUILD_CREDIT.get(model)}
 
@@ -4188,7 +4189,7 @@ class Tools:
                     raise ToolError(row["backend_words"])
                 fit = None if row is None else ("may run slower" if row["mode"] == "hybrid_cpu_ffn" or not row["feasible"] else "fits")
             elif md.get("flint"):
-                row = s.flint_fit_row(model, ram, s.engine_gpus(hw), context, vision != "no")
+                row = s.flint_fit_row(model, ram, s.engine_gpus(hw), context, vision != "no", kv)
                 if row is not None and not row.get("shipped", True):
                     raise ToolError(row["backend_words"])
                 fit = None if row is None else ("may run slower" if row["mode"] == "hybrid_kv" or not row["feasible"] else "fits")

@@ -98,6 +98,9 @@ FLINT_HD inline float f16_to_f32(uint16_t h) {
     return f;
 }
 
+// f32_to_f16 (the KV cache store's float32 -> IEEE half conversion) is flint_math.hpp's, shared
+// with the Metal lane's host-side store.
+
 FLINT_HD inline float bf16_to_f32(uint16_t b) {
     const uint32_t bits = static_cast<uint32_t>(b) << 16;
     float f;
@@ -271,22 +274,64 @@ FLINT_KD void rope_impl(long t, float* v, int heads, int head_dim, float pos, fl
     p[b] = x0 * s + x1 * c;
 }
 
+// ---- KV cache storage ------------------------------------------------------------------------------
+//
+// K and V are stored either as float32 or as IEEE half (`kh`/`vh` non-null selects half). The
+// pointers passed to the attention kernels point at one layer's contiguous cache (resident fast
+// path) or at one page segment (paged path); layout is [position][kv_head][head_dim].
+
+FLINT_KD void kv_store_impl(long t, const float* src, float* dst_f, uint16_t* dst_h, int n) {
+    if (t >= n) return;
+    if (dst_h) {
+        dst_h[t] = f32_to_f16(src[t]);
+    } else if (dst_f) {
+        dst_f[t] = src[t];
+    }
+}
+
 // ---- attention: three passes, no shared memory ----------------------------------------------------
 //
-// K and V are laid out [position][kv_head][head_dim] for one layer, `stride` floats apart.
 // scores is [head][position] with `max_pos` columns.
 
-FLINT_KD void attn_scores_impl(long t, const float* q, const float* K, float* scores, int pos, int first, int heads, int kv_heads,
-                               int head_dim, int kv_width, int max_pos, float inv_sqrt) {
+FLINT_KD void attn_scores_impl(long t, const float* q, const float* Kf, const uint16_t* Kh, float* scores, int pos, int first,
+                               int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt) {
     const int count = pos - first + 1;
     if (t >= static_cast<long>(heads) * count) return;
     const int h = static_cast<int>(t / count);
     const int j = first + static_cast<int>(t % count);
     const int kvh = h / (heads / kv_heads);
     const float* qh = q + static_cast<long>(h) * head_dim;
-    const float* kj = K + static_cast<long>(j) * kv_width + static_cast<long>(kvh) * head_dim;
+    const long kbase = static_cast<long>(j) * kv_width + static_cast<long>(kvh) * head_dim;
     flint_acc acc = 0;
-    for (int i = 0; i < head_dim; ++i) acc += static_cast<flint_acc>(qh[i]) * kj[i];
+    if (Kh) {
+        const uint16_t* kj = Kh + kbase;
+        for (int i = 0; i < head_dim; ++i) acc += static_cast<flint_acc>(qh[i]) * f16_to_f32(kj[i]);
+    } else {
+        const float* kj = Kf + kbase;
+        for (int i = 0; i < head_dim; ++i) acc += static_cast<flint_acc>(qh[i]) * kj[i];
+    }
+    scores[static_cast<long>(h) * max_pos + j] = static_cast<float>(acc) * inv_sqrt;
+}
+
+// Paged path: K/V point at the start of one segment of a page (cache layout [local][kv_width])
+// and `pos` is the global position of local element 0.
+FLINT_KD void attn_scores_page_impl(long t, const float* q, const float* Kf, const uint16_t* Kh, float* scores, int pos, int len,
+                                    int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt) {
+    if (t >= static_cast<long>(heads) * len) return;
+    const int h = static_cast<int>(t / len);
+    const int local = static_cast<int>(t % len);
+    const int kvh = h / (heads / kv_heads);
+    const int j = pos + local;
+    const float* qh = q + static_cast<long>(h) * head_dim;
+    const long kbase = static_cast<long>(local) * kv_width + static_cast<long>(kvh) * head_dim;
+    flint_acc acc = 0;
+    if (Kh) {
+        const uint16_t* kj = Kh + kbase;
+        for (int i = 0; i < head_dim; ++i) acc += static_cast<flint_acc>(qh[i]) * f16_to_f32(kj[i]);
+    } else {
+        const float* kj = Kf + kbase;
+        for (int i = 0; i < head_dim; ++i) acc += static_cast<flint_acc>(qh[i]) * kj[i];
+    }
     scores[static_cast<long>(h) * max_pos + j] = static_cast<float>(acc) * inv_sqrt;
 }
 
@@ -297,16 +342,44 @@ FLINT_KD void attn_softmax_impl(long t, float* scores, const float* sinks, int p
     (void)softmax_with_sink(s, static_cast<uint32_t>(pos - first + 1), sink);
 }
 
-FLINT_KD void attn_output_impl(long t, const float* probs, const float* V, float* out, int pos, int first, int heads, int kv_heads,
-                               int head_dim, int kv_width, int max_pos) {
+FLINT_KD void attn_output_impl(long t, const float* probs, const float* Vf, const uint16_t* Vh, float* out, int pos, int first,
+                               int heads, int kv_heads, int head_dim, int kv_width, int max_pos) {
     if (t >= static_cast<long>(heads) * head_dim) return;
     const int h = static_cast<int>(t / head_dim);
     const int i = static_cast<int>(t % head_dim);
     const int kvh = h / (heads / kv_heads);
     flint_acc acc = 0;
-    for (int j = first; j <= pos; ++j) {
-        const float p = probs[static_cast<long>(h) * max_pos + j];
-        acc += static_cast<flint_acc>(p) * V[static_cast<long>(j) * kv_width + static_cast<long>(kvh) * head_dim + i];
+    if (Vh) {
+        for (int j = first; j <= pos; ++j) {
+            const float p = probs[static_cast<long>(h) * max_pos + j];
+            acc += static_cast<flint_acc>(p) * f16_to_f32(Vh[static_cast<long>(j) * kv_width + static_cast<long>(kvh) * head_dim + i]);
+        }
+    } else {
+        for (int j = first; j <= pos; ++j) {
+            const float p = probs[static_cast<long>(h) * max_pos + j];
+            acc += static_cast<flint_acc>(p) * Vf[static_cast<long>(j) * kv_width + static_cast<long>(kvh) * head_dim + i];
+        }
+    }
+    out[t] = static_cast<float>(acc);
+}
+
+FLINT_KD void attn_output_page_impl(long t, const float* probs, const float* Vf, const uint16_t* Vh, float* out, int pos, int len,
+                                    int heads, int kv_heads, int head_dim, int kv_width, int max_pos, int accumulate) {
+    if (t >= static_cast<long>(heads) * head_dim) return;
+    const int h = static_cast<int>(t / head_dim);
+    const int i = static_cast<int>(t % head_dim);
+    const int kvh = h / (heads / kv_heads);
+    flint_acc acc = accumulate ? static_cast<flint_acc>(out[t]) : 0;
+    if (Vh) {
+        for (int local = 0; local < len; ++local) {
+            const float p = probs[static_cast<long>(h) * max_pos + (pos + local)];
+            acc += static_cast<flint_acc>(p) * f16_to_f32(Vh[static_cast<long>(local) * kv_width + static_cast<long>(kvh) * head_dim + i]);
+        }
+    } else {
+        for (int local = 0; local < len; ++local) {
+            const float p = probs[static_cast<long>(h) * max_pos + (pos + local)];
+            acc += static_cast<flint_acc>(p) * Vf[static_cast<long>(local) * kv_width + static_cast<long>(kvh) * head_dim + i];
+        }
     }
     out[t] = static_cast<float>(acc);
 }
@@ -332,11 +405,16 @@ FLINT_KERNEL(swiglu, (const float* gate, const float* up, float* out, int n), (F
 FLINT_KERNEL(axpy, (float* y, const float* x, float a, int n), (FLINT_TID(), y, x, a, n))
 FLINT_KERNEL(softcap, (float* v, int n, float cap), (FLINT_TID(), v, n, cap))
 FLINT_KERNEL(rope, (float* v, int heads, int head_dim, float pos, float theta, int interleaved), (FLINT_TID(), v, heads, head_dim, pos, theta, interleaved))
-FLINT_KERNEL(attn_scores, (const float* q, const float* K, float* scores, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt),
-             (FLINT_TID(), q, K, scores, pos, first, heads, kv_heads, head_dim, kv_width, max_pos, inv_sqrt))
+FLINT_KERNEL(kv_store, (const float* src, float* dst_f, uint16_t* dst_h, int n), (FLINT_TID(), src, dst_f, dst_h, n))
+FLINT_KERNEL(attn_scores, (const float* q, const float* Kf, const uint16_t* Kh, float* scores, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt),
+             (FLINT_TID(), q, Kf, Kh, scores, pos, first, heads, kv_heads, head_dim, kv_width, max_pos, inv_sqrt))
+FLINT_KERNEL(attn_scores_page, (const float* q, const float* Kf, const uint16_t* Kh, float* scores, int pos, int len, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt),
+             (FLINT_TID(), q, Kf, Kh, scores, pos, len, heads, kv_heads, head_dim, kv_width, max_pos, inv_sqrt))
 FLINT_KERNEL(attn_softmax, (float* scores, const float* sinks, int pos, int first, int heads, int max_pos), (FLINT_TID(), scores, sinks, pos, first, heads, max_pos))
-FLINT_KERNEL(attn_output, (const float* probs, const float* V, float* out, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos),
-             (FLINT_TID(), probs, V, out, pos, first, heads, kv_heads, head_dim, kv_width, max_pos))
+FLINT_KERNEL(attn_output, (const float* probs, const float* Vf, const uint16_t* Vh, float* out, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos),
+             (FLINT_TID(), probs, Vf, Vh, out, pos, first, heads, kv_heads, head_dim, kv_width, max_pos))
+FLINT_KERNEL(attn_output_page, (const float* probs, const float* Vf, const uint16_t* Vh, float* out, int pos, int len, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, int accumulate),
+             (FLINT_TID(), probs, Vf, Vh, out, pos, len, heads, kv_heads, head_dim, kv_width, max_pos, accumulate))
 #undef FLINT_KERNEL
 
 #else  // SYCL and host emulation: FLINT_LAUNCH supplies the thread index
@@ -358,11 +436,16 @@ FLINT_ENTRY(swiglu, (long t, const float* gate, const float* up, float* out, int
 FLINT_ENTRY(axpy, (long t, float* y, const float* x, float a, int n), (t, y, x, a, n))
 FLINT_ENTRY(softcap, (long t, float* v, int n, float cap), (t, v, n, cap))
 FLINT_ENTRY(rope, (long t, float* v, int heads, int head_dim, float pos, float theta, int interleaved), (t, v, heads, head_dim, pos, theta, interleaved))
-FLINT_ENTRY(attn_scores, (long t, const float* q, const float* K, float* scores, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt),
-            (t, q, K, scores, pos, first, heads, kv_heads, head_dim, kv_width, max_pos, inv_sqrt))
+FLINT_ENTRY(kv_store, (long t, const float* src, float* dst_f, uint16_t* dst_h, int n), (t, src, dst_f, dst_h, n))
+FLINT_ENTRY(attn_scores, (long t, const float* q, const float* Kf, const uint16_t* Kh, float* scores, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt),
+            (t, q, Kf, Kh, scores, pos, first, heads, kv_heads, head_dim, kv_width, max_pos, inv_sqrt))
+FLINT_ENTRY(attn_scores_page, (long t, const float* q, const float* Kf, const uint16_t* Kh, float* scores, int pos, int len, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, float inv_sqrt),
+            (t, q, Kf, Kh, scores, pos, len, heads, kv_heads, head_dim, kv_width, max_pos, inv_sqrt))
 FLINT_ENTRY(attn_softmax, (long t, float* scores, const float* sinks, int pos, int first, int heads, int max_pos), (t, scores, sinks, pos, first, heads, max_pos))
-FLINT_ENTRY(attn_output, (long t, const float* probs, const float* V, float* out, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos),
-            (t, probs, V, out, pos, first, heads, kv_heads, head_dim, kv_width, max_pos))
+FLINT_ENTRY(attn_output, (long t, const float* probs, const float* Vf, const uint16_t* Vh, float* out, int pos, int first, int heads, int kv_heads, int head_dim, int kv_width, int max_pos),
+            (t, probs, Vf, Vh, out, pos, first, heads, kv_heads, head_dim, kv_width, max_pos))
+FLINT_ENTRY(attn_output_page, (long t, const float* probs, const float* Vf, const uint16_t* Vh, float* out, int pos, int len, int heads, int kv_heads, int head_dim, int kv_width, int max_pos, int accumulate),
+            (t, probs, Vf, Vh, out, pos, len, heads, kv_heads, head_dim, kv_width, max_pos, accumulate))
 #undef FLINT_ENTRY
 
 #endif

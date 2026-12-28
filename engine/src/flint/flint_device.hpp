@@ -92,6 +92,14 @@ private:
 
 inline void device_synchronize() { device_check(cudaDeviceSynchronize(), "cudaDeviceSynchronize"); }
 
+// Free device memory after the caller's allocations, or 0 when the backend cannot report it.
+inline size_t device_available_bytes(size_t already_used) {
+    (void)already_used;
+    size_t free_bytes = 0, total_bytes = 0;
+    if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) return 0;
+    return free_bytes;
+}
+
 #elif defined(FLINT_HIP)
 
 inline void device_check(hipError_t e, const char* what) {
@@ -106,7 +114,7 @@ public:
         device_check(hipMalloc(&ptr_, bytes_), "hipMalloc");
     }
     ~DeviceBuffer() {
-        if (ptr_) hipFree(ptr_);
+        if (ptr_) (void)hipFree(ptr_);
     }
     DeviceBuffer(const DeviceBuffer&) = delete;
     DeviceBuffer& operator=(const DeviceBuffer&) = delete;
@@ -141,7 +149,7 @@ public:
         device_check(hipHostMalloc(&ptr_, bytes_, hipHostMallocDefault), "hipHostMalloc");
     }
     ~PinnedBuffer() {
-        if (ptr_) hipHostFree(ptr_);
+        if (ptr_) (void)hipHostFree(ptr_);
     }
     PinnedBuffer(const PinnedBuffer&) = delete;
     PinnedBuffer& operator=(const PinnedBuffer&) = delete;
@@ -155,6 +163,14 @@ private:
 };
 
 inline void device_synchronize() { device_check(hipDeviceSynchronize(), "hipDeviceSynchronize"); }
+
+// Free device memory after the caller's allocations, or 0 when the backend cannot report it.
+inline size_t device_available_bytes(size_t already_used) {
+    (void)already_used;
+    size_t free_bytes = 0, total_bytes = 0;
+    if (hipMemGetInfo(&free_bytes, &total_bytes) != hipSuccess) return 0;
+    return free_bytes;
+}
 
 #elif defined(FLINT_SYCL)
 
@@ -232,6 +248,12 @@ private:
 
 inline void device_synchronize() { sycl_queue().wait_and_throw(); }
 
+// SYCL has no free-memory query: report total device memory less what the lane already holds.
+inline size_t device_available_bytes(size_t already_used) {
+    const size_t total = static_cast<size_t>(sycl_queue().get_device().get_info<sycl::info::device::global_mem_size>());
+    return total > already_used ? total - already_used : 0;
+}
+
 #else  // host emulation
 
 inline const char* device_backend_name() { return "host emulation"; }
@@ -287,6 +309,12 @@ private:
 };
 
 inline void device_synchronize() {}
+
+// Host emulation has no separate device pool: 0 means "not limited" to the engine.
+inline size_t device_available_bytes(size_t already_used) {
+    (void)already_used;
+    return 0;
+}
 
 #endif
 

@@ -370,14 +370,15 @@ VOCAB = 150_144
 MAX_CONTEXT = 262_144
 RMS_EPS = 1e-6
 
-#: Context choices: the GPU lane allocates the KV cache for the whole chosen context
-#: (layers * kv_width * 2 * 4 bytes per token = 200,704 bytes), so the choices stay in sight of one card.
+#: Context choices. The GPU lane keeps the KV cache in 64-token pages and stores it as float32
+#: (200,704 bytes per token) or IEEE half (100,352 bytes per token); `auto` falls back to fp16 and
+#: pages part of the cache to RAM when the card does not hold the whole fp16 cache.
 CONTEXTS = (4096, 8192, 16384, 32768, 65536)
 DEFAULT_CONTEXT = 4096
 PARALLEL_CHOICES = (1,)
 PARALLEL_MAX = 1
 DEFAULT_PARALLEL = 1
-KV_FORMATS = ("auto", "fp16")
+KV_FORMATS = ("auto", "fp16")       # auto: fp32 if the whole cache fits, else fp16 (paged to RAM if needed); fp16: IEEE half
 DEFAULT_KV = "auto"
 
 #: general.sampling.* of the Flint v1.1 GGUF (temperature 1.0, top_k 20, top_p 0.95).
@@ -396,8 +397,9 @@ EOS_DEVELOPER_ID = 150_018
 ASSISTANT_ID = 150_004
 END_TEXTS = ("<|end_of_text|>", "<|user|>", "<|observation|>", "<|developer|>")
 
-#: All four GPU lanes are implemented. CUDA is hardware-validated (RTX 3080); HIP, SYCL and Metal
-#: are written from scratch but have not been hardware-tested in this build.
+#: All four GPU lanes are implemented. CUDA is hardware-validated (RTX 3080); HIP is a preview
+#: validated by the engine test suite on a Radeon 780M (Linux); SYCL and Metal are written from
+#: scratch but have not been hardware-tested in this build.
 BACKENDS = ("cuda", "hip", "sycl", "metal")
 UNTESTED_BACKENDS = ("sycl", "metal")   # HIP has passed the engine test suite on Radeon 780M (gfx1100, ROCm 7.17, Linux)
 PREVIEW_BACKENDS = ("hip", "sycl", "metal")
