@@ -27,8 +27,10 @@ def flat(app) -> str:
     return " ".join(text_of(app).split())
 
 
-def make_ctx(hw=None, settings=None):
+def make_ctx(hw=None, settings=None, *, flint=False):
     cat = catalog(hw or HW_12)
+    if not flint:                                        # the generic screen-flow tests stay on the upstream Qwen flow; Flint's default has its own test
+        cat.strata.flint_visible = lambda: False
     comp = cat.computer()
     return Ctx(catalog=cat, computer=comp, rows=cat.rows(comp.raw), settings=settings or S.LaunchSettings(), glyphs=Glyphs(True))
 
@@ -290,6 +292,20 @@ class ModelStep(Base):
                 self.assertNotIn(old, t)
             self.assertIn("The n-gram table stays on your SSD", t)
         self.run_app(case)
+
+    def test_the_recommendation_is_the_flint_series(self):
+        async def case(app, pilot, ctx):
+            await press(pilot, "enter")
+            t = text_of(app)
+            line = next(l for l in t.splitlines() if "Recursive Flint v1.1 UD-IQ2_XXS" in l)
+            self.assertIn("(recommended)", line)
+            self.assertRegex(line.lstrip(), r"^[›>] ")               # the cursor starts on the recommendation
+            await press(pilot, "enter", "enter")                      # Folder, then the Context step of Flint
+            t = text_of(app)
+            self.assertIn("How much text should it remember at once?", t)
+            self.assertIn("64K", t)
+            self.assertNotIn("128K", t)                               # Flint stays within 4K-64K
+        self.run_app(case, ctx=make_ctx(flint=True))
 
     def test_the_verdict_column_is_not_cut_off_at_80_columns(self):                       # 0.2.5 list
         ctx = make_ctx()

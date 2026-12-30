@@ -2488,7 +2488,9 @@ class Strata:
     def recommend(self, hw: dict) -> dict:
         """setup.py's own rules: the size it preselects (IQ3_XXS from 60 GB of RAM, else the first, Q2_0), the
         Coder below the full model's RAM (setup's RAM table), the low-RAM mode when the GPU makes up for the RAM, and
-        the context it preselects for the card's VRAM (32K under 14 GB, 64K under 20 GB, else 128K)."""
+        the context it preselects for the card's VRAM (32K under 14 GB, 64K under 20 GB, else 128K).
+        Strata-Stronger: a PC that can serve the Flint series gets that as the default instead - the model this
+        release is built around - and these rules pick among the Flash-Next sizes for everything else."""
         models, families, _ctx, _src = self.tables()
         if hw.get("mac"):
             return self._mac_recommend(hw, models, families)
@@ -2504,6 +2506,41 @@ class Strata:
         best = max(usable, key=lambda g: (round(g["vram_gb"]), -g.get("index", 0)))
         vram = best["vram_gb"]
         backend = "hip" if best.get("vendor") == "amd" else "sycl" if best.get("vendor") == "intel" else "cuda"
+
+        # Strata-Stronger: this fork's own default is the Flint series, the model this release ships engines for.
+        # The Flash-Next tiers below stay the fallback for a PC Flint cannot serve here: a backend with no shipped
+        # Flint engine, a computer under Flint's RAM floor, a placement that does not fit, or a cached signed feed
+        # that carries no Flint engine for this platform and card (a feed that is not cached yet does not veto it).
+        if self.flint_visible():
+            try:
+                from strata_control import flint_family, flint_fit
+                first = self.flint_fit_row(None, ram, usable)
+                fl = self.flint_fit_row((first or {}).get("recommended_build"), ram, usable) if first else None
+                if fl and fl["feasible"] and fl["shipped"] and ram >= flint_fit.MIN_RAM_GIB:
+                    fed = self.nemochonk_feed()
+                    served = fed is None or any(
+                        e.shape == flint_family.FAMILY and e.backend == backend and e.platform == flint_family.host_platform()
+                        for e in fed.shape_engines)
+                    if served:
+                        model = fl["build"]
+                        ctx = fl["context"]
+                        dl_gb = round(sum((flint_family.size_of(n) or 0) for n in flint_family.files_of(model)) / 1e9, 1)
+                        notes = [fl["words"]]
+                        preview = flint_family.preview_words(backend)
+                        if preview:
+                            notes.append(preview)
+                        cmd = (("START-HERE.bat --setup" if WIN else "./setup.sh --setup") +
+                               f" --yes --family {flint_family.FAMILY} --model {model} --context {ctx}" +
+                               (f" --backend {backend}" if backend in ("hip", "sycl") else ""))
+                        return {"family": flint_family.FAMILY, "model": model,
+                                "title": f"{flint_family.TITLE} {model}", "context": ctx, "backend": backend,
+                                "gpu": {k: best.get(k) for k in ("index", "name", "vram_gb")},
+                                "download_gb": dl_gb,
+                                "why": (f"Strata-Stronger defaults to the {flint_family.TITLE} series, the model this build is "
+                                        f"made around; {model} is the size this card fits. The Flash-Next sizes stay in the list below."),
+                                "notes": notes, "setup_command": cmd}
+            except Exception:                                     # noqa: BLE001 - a recommendation, never a crash: the tiers below decide
+                pass
 
         def low_fits(m):
             try:

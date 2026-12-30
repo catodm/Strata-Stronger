@@ -116,18 +116,27 @@ class CatalogRules(unittest.TestCase):
                 want = sizes[(r.family, r.model)]["download_gb"] if r.family in own else models[r.model]["download_gb"]
                 self.assertAlmostEqual(r.download_gb, want)
             rec = [r for r in rows if r.recommended]
-            self.assertEqual([(r.family, r.model) for r in rec], [("qwen", "IQ3_S")])      # 64 + 12 GB: the 64 GB tier
+            self.assertEqual([(r.family, r.model) for r in rec], [("flint", "UD-IQ2_XXS")])      # Strata-Stronger: the Flint series is the default
 
     def test_the_recommendation_follows_the_memory_tiers(self):
-        # the owner's tiers count RAM + VRAM: 44 GB is the 40 GB tier (Swift 1.5 IQ2_XS, Gyro-M named), 60 GB the 48 GB tier
+        # Strata-Stronger defaults to the Flint series on a PC it can serve
         from tests.terminal.launch_support import HW_32GB_RAM
         with Home():
             rec = catalog(HW_32GB_RAM).recommendation(HW_32GB_RAM)
-            self.assertEqual((rec["family"], rec["model"]), ("swift", "IQ2_XS"))
-            self.assertIn("Gyro-M", rec["why"])
+            self.assertEqual((rec["family"], rec["model"]), ("flint", "UD-IQ2_XXS"))
+            self.assertIn("Flint", rec["why"])
+            # Without Flint the owner's tiers still decide: 44 GB is the 40 GB tier (Swift 1.5 IQ2_XS, Gyro-M named),
+            # 60 GB the 48 GB tier
+            cat = catalog(HW_32GB_RAM)
+            with mock.patch.object(cat.strata, "flint_visible", return_value=False):
+                rec = cat.recommendation(HW_32GB_RAM)
+                self.assertEqual((rec["family"], rec["model"]), ("swift", "IQ2_XS"))
+                self.assertIn("Gyro-M", rec["why"])
             hw = {**HW_32GB_RAM, "ram_gb": 48.0}
-            rec = catalog(hw).recommendation(hw)
-            self.assertEqual((rec["family"], rec["model"]), ("qwen", "IQ3_XXS"))
+            cat = catalog(hw)
+            with mock.patch.object(cat.strata, "flint_visible", return_value=False):
+                rec = cat.recommendation(hw)
+                self.assertEqual((rec["family"], rec["model"]), ("qwen", "IQ3_XXS"))
 
     def test_fit_on_matches_native_fit_ts(self):
         # app/host/src/lib/native-fit.ts: memory = experts + 1; GPU holds experts up to vram - 5; RAM holds up to ram - 10; the rest spills
@@ -1141,7 +1150,7 @@ class FlagsCommand(unittest.TestCase):
     def test_defaults_come_from_the_recommendation(self):
         p = self.plan()
         s = p["settings"]
-        self.assertEqual((s["family"], s["model"], s["context"], s["access"], s["tune"]), ("qwen", "IQ3_S", 131072, "local", "skip"))
+        self.assertEqual((s["family"], s["model"], s["context"], s["access"], s["tune"]), ("flint", "UD-IQ2_XXS", 65536, "local", "skip"))
         self.assertTrue(any("picked" in w for w in p["warnings"]))
 
     def test_family_and_kv_and_gpu_and_data_dir_and_set(self):
