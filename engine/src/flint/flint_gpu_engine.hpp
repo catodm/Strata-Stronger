@@ -1,20 +1,22 @@
 // flint_gpu_engine.hpp - the GPU lane of the Flint engine (M2: correctness first).
 //
 // It runs the same forward pass as the CPU reference, with the arithmetic in the kernels of
-// flint_cuda_kernels.cuh (CUDA, AMD HIP, Intel SYCL, or host emulation) or in the Metal
-// implementation (flint_metal_engine.mm). Weights are not uploaded as a whole: every
-// matrix-vector product copies the rows it needs from the mapped GGUF into a staging buffer and
-// dequantizes them, so a large GGUF runs on a smaller card. The KV cache is stored as float32 or
-// IEEE half and kept in pages: resident pages live on the device, evicted pages swap to RAM. The
-// Metal lane is the exception: Apple Silicon has one memory pool, so its cache stays in one
-// resident piece (no paged swap).
+// flint_cuda_kernels.cuh (CUDA, AMD HIP, Intel SYCL, or host emulation), in the Metal
+// implementation (flint_metal_engine.mm), or in the Vulkan compute implementation
+// (flint_vulkan_engine.cpp with vulkan/flint_kernels.comp). Weights are not uploaded as a whole:
+// every matrix-vector product copies or streams the rows it needs from the mapped GGUF into a
+// staging buffer and dequantizes them, so a large GGUF runs on a smaller card. The KV cache is
+// stored as float32 or IEEE half and kept in pages: resident pages live on the device, evicted
+// pages swap to RAM. The Metal lane is the exception: Apple Silicon has one memory pool, so its
+// cache stays in one resident piece (no paged swap).
 //
-// CUDA, HIP and SYCL dequantize inside the kernel. The Metal lane dequantizes each row on the host
-// with the shared scalar decoder, copies float32 rows to a shared Metal buffer and runs its
-// float32 kernels there; this keeps every GGUF type available on Metal without a second decoder,
-// at the cost of more memory traffic. The Metal backend is not compiled or hardware-validated in
-// this build. The HIP lane has passed the engine test suite on a Radeon 780M; the SYCL lane is
-// not hardware-tested.
+// CUDA, HIP and SYCL dequantize inside the kernel. The Metal and Vulkan lanes dequantize each row
+// on the host with the shared scalar decoder, copy float32 rows to device-visible staging memory
+// and run float32 kernels there; this keeps every GGUF type available on those lanes without a
+// second decoder, at the cost of more memory traffic. The Metal backend is not compiled or
+// hardware-validated in this build. The HIP lane has passed the engine test suite on a Radeon
+// 780M; the SYCL lane is not hardware-tested. The Vulkan lane has passed the engine test suite on
+// a Radeon 780M (RADV) and on llvmpipe (CPU Vulkan) on Linux; other Vulkan devices are untested.
 //
 // What this lane does not do yet: fused kernels, tensor cores, expert caches, batching, command
 // graphs.
@@ -29,7 +31,7 @@
 #include "flint_arch.hpp"
 #include "flint_gguf.hpp"
 #include "flint_model.hpp"
-#if !defined(FLINT_METAL)
+#if !defined(FLINT_METAL) && !defined(FLINT_VULKAN)
 #include "flint_device.hpp"
 #endif
 
@@ -50,9 +52,9 @@ struct GpuOptions {
     bool verbose = false;
 };
 
-#if defined(FLINT_METAL)
+#if defined(FLINT_METAL) || defined(FLINT_VULKAN)
 
-// Objective-C++ backend with an opaque implementation; same public contract as the other lanes.
+// Objective-C++ (Metal) or C++ (Vulkan) backend with an opaque implementation; same public contract as the other lanes.
 class GpuEngine {
 public:
     GpuEngine(const Model& m, const Weights& w, const GpuOptions& opt);
@@ -69,7 +71,8 @@ public:
     const char* backend() const;
     size_t device_bytes() const;
     // The cache's real storage (fp16 = IEEE half) and its page counts; the resident-only Metal
-    // cache reports every page on the device and nothing in host RAM.
+    // cache reports every page on the device and nothing in host RAM, while Vulkan pages like the
+    // CUDA/HIP/SYCL lane.
     bool kv_fp16() const;
     size_t kv_device_pages() const;
     size_t kv_total_pages() const;

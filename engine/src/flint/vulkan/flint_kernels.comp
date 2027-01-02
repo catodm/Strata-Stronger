@@ -1,0 +1,308 @@
+// flint_kernels.comp - GLSL compute kernels for the Vulkan lane of the Flint engine.
+//
+// One source, compiled once per kernel by glslc into SPIR-V and embedded in the executable.
+// The lane streams dequantized float32 weight rows from the host (shared scalar decoder) and runs
+// the same single-pass float32 arithmetic as the Metal lane; attention reads the KV cache as
+// 32-bit words, either as float32 or as packed IEEE half pairs (FLINT_KV_FP16). All kernels use
+// 64-thread groups; the sum and softmax kernels simply guard on their one/head count.
+
+#version 450
+layout(local_size_x = 64) in;
+
+// GLSL has no double exp(), so evaluate exp(x) in double with a range reduction and a degree-13
+// Taylor polynomial on [-ln2/2, ln2/2] (error below one double ulp), then scale with ldexp.
+// Used by the kernels whose reference path computes exp in double or correctly-rounded float.
+#if defined(FLINT_KERNEL_SWIGLU) || defined(FLINT_KERNEL_ATTN_SOFTMAX)
+double exp_double(double x) {
+    if (x < -745.0) return 0.0;
+    if (x > 709.0) x = 709.0;
+    const double inv_ln2 = 1.4426950408889634074;
+    const double kf = floor(x * inv_ln2 + 0.5);
+    const int k = int(kf);
+    const double ln2_hi = 6.93147180369123816490e-01;
+    const double ln2_lo = 1.90821492927058770002e-10;
+    const double r = (x - kf * ln2_hi) - kf * ln2_lo;
+    double p = 1.0 / 6227020800.0;
+    p = p * r + 1.0 / 479001600.0;
+    p = p * r + 1.0 / 39916800.0;
+    p = p * r + 1.0 / 3628800.0;
+    p = p * r + 1.0 / 362880.0;
+    p = p * r + 1.0 / 40320.0;
+    p = p * r + 1.0 / 5040.0;
+    p = p * r + 1.0 / 720.0;
+    p = p * r + 1.0 / 120.0;
+    p = p * r + 1.0 / 24.0;
+    p = p * r + 1.0 / 6.0;
+    p = p * r + 0.5;
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    return ldexp(p, k);
+}
+#endif
+
+// RMSNorm scale: 1 / sqrt(float(sum(x^2) / n) + eps), accumulated in double exactly like the
+// reference rms_scale so the lane matches the reference on ill-conditioned inputs.
+#if defined(FLINT_KERNEL_RMSSCALE)
+layout(push_constant) uniform Pc { uint n; uint eps_bits; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { float x[]; } b0;
+layout(std430, set = 0, binding = 1) writeonly buffer B1 { float scale[]; } b1;
+void main() {
+    if (gl_GlobalInvocationID.x != 0u) return;
+    double ss = 0.0;
+    for (uint i = 0u; i < pc.n; ++i) {
+        const double v = double(b0.x[i]);
+        ss += v * v;
+    }
+    const float mean = float(ss / double(pc.n));
+    const float sum = mean + uintBitsToFloat(pc.eps_bits);
+    b1.scale[0] = 1.0 / float(sqrt(double(sum)));
+}
+#endif
+
+#if defined(FLINT_KERNEL_RMSNORM)
+layout(push_constant) uniform Pc { uint n; uint eps_bits; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { float x[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float w[]; } b1;
+layout(std430, set = 0, binding = 2) readonly buffer B2 { float scale_in[]; } b2;
+layout(std430, set = 0, binding = 3) writeonly buffer B3 { float outv[]; } b3;
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    const float scale = b2.scale_in[0];
+    precise float t = b0.x[i] * scale;
+    b3.outv[i] = t * b1.w[i];
+}
+#endif
+
+// Per-head in-place RMSNorm for the Q and K projections: one invocation per head, sequential
+// squared sum in the same order as the reference rms_scale loop, then weighted scaling in place.
+#if defined(FLINT_KERNEL_HEADNORM)
+layout(push_constant) uniform Pc { uint x_base; uint heads; uint head_dim; uint eps_bits; } pc;
+layout(std430, set = 0, binding = 0) buffer B0 { float x[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float w[]; } b1;
+void main() {
+    const uint h = gl_GlobalInvocationID.x;
+    if (h >= pc.heads) return;
+    const uint base = pc.x_base + h * pc.head_dim;
+    double ss = 0.0;
+    for (uint i = 0u; i < pc.head_dim; ++i) {
+        const double v = double(b0.x[base + i]);
+        ss += v * v;
+    }
+    const float sum = float(ss / double(pc.head_dim)) + uintBitsToFloat(pc.eps_bits);
+    const float scale = 1.0 / float(sqrt(double(sum)));
+    for (uint i = 0u; i < pc.head_dim; ++i) {
+        precise float t = b0.x[base + i] * scale;
+        b0.x[base + i] = t * b1.w[i];
+    }
+}
+#endif
+
+#if defined(FLINT_KERNEL_MATVEC)
+layout(push_constant) uniform Pc { uint rows; uint cols; uint out_offset; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { float w[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float x[]; } b1;
+layout(std430, set = 0, binding = 2) writeonly buffer B2 { float y[]; } b2;
+void main() {
+    const uint row = gl_GlobalInvocationID.x;
+    if (row >= pc.rows) return;
+    const uint off = row * pc.cols;
+    // Double accumulation mirrors the reference matvec and keeps wide rows with large Q8_K
+    // activations within the quant-parity tolerance.
+    double acc = 0.0;
+    for (uint i = 0u; i < pc.cols; ++i) acc += double(b0.w[off + i]) * double(b1.x[i]);
+    b2.y[pc.out_offset + row] = float(acc);
+}
+#endif
+
+#if defined(FLINT_KERNEL_SWIGLU)
+layout(push_constant) uniform Pc { uint n; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { float gate[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float up[]; } b1;
+layout(std430, set = 0, binding = 2) writeonly buffer B2 { float outv[]; } b2;
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    const float g = b0.gate[i];
+    const float e = float(exp_double(double(-g)));
+    precise float denom = 1.0 + e;
+    precise float s = g / denom;
+    b2.outv[i] = s * b1.up[i];
+}
+#endif
+
+#if defined(FLINT_KERNEL_AXPY)
+layout(push_constant) uniform Pc { uint alpha_bits; uint n; } pc;
+layout(std430, set = 0, binding = 0) buffer B0 { float y[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float x[]; } b1;
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    precise float prod = uintBitsToFloat(pc.alpha_bits) * b1.x[i];
+    precise float sum = b0.y[i] + prod;
+    b0.y[i] = sum;
+}
+#endif
+
+#if defined(FLINT_KERNEL_SOFTCAP)
+layout(push_constant) uniform Pc { uint n; uint cap_bits; } pc;
+layout(std430, set = 0, binding = 0) buffer B0 { float v[]; } b0;
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) return;
+    const float cap = uintBitsToFloat(pc.cap_bits);
+    if (cap <= 0.0) return;
+    b0.v[i] = cap * tanh(b0.v[i] / cap);
+}
+#endif
+
+#if defined(FLINT_KERNEL_ROPE)
+layout(push_constant) uniform Pc { uint heads; uint head_dim; uint pos_bits; uint theta_bits; uint interleaved; } pc;
+layout(std430, set = 0, binding = 0) buffer B0 { float v[]; } b0;
+// Host-computed cos/sin for the current position: cos[0..half) then sin[0..half). Computing them
+// with the same float libm calls as the reference avoids device transcendental rounding drift.
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float table[]; } b1;
+void main() {
+    const uint half_dim = pc.head_dim / 2u;
+    const uint tid = gl_GlobalInvocationID.x;
+    if (tid >= pc.heads * half_dim) return;
+    const uint h = tid / half_dim;
+    const uint i = tid % half_dim;
+    const float c = b1.table[i];
+    const float s = b1.table[half_dim + i];
+    const uint base = h * pc.head_dim;
+    const uint a = pc.interleaved != 0u ? 2u * i : i;
+    const uint b = pc.interleaved != 0u ? 2u * i + 1u : i + half_dim;
+    const float x0 = b0.v[base + a];
+    const float x1 = b0.v[base + b];
+    precise float p0 = x0 * c;
+    precise float p1 = x1 * s;
+    b0.v[base + a] = p0 - p1;
+    precise float p2 = x0 * s;
+    precise float p3 = x1 * c;
+    b0.v[base + b] = p2 + p3;
+}
+#endif
+
+#if defined(FLINT_KERNEL_ATTN_SCORES) || defined(FLINT_KERNEL_ATTN_OUTPUT)
+layout(std430, set = 0, binding = 1) readonly buffer KV { uint words[]; } kv;
+
+// IEEE half -> float32, the same finite/subnormal/overflow mapping as fp16_to_fp32.
+float half_to_float(uint h) {
+    const uint sign = (h & 0x8000u) << 16u;
+    const uint exp = (h >> 10u) & 0x1fu;
+    const uint man = h & 0x3ffu;
+    uint bits;
+    if (exp == 0u) {
+        if (man == 0u) {
+            bits = sign;
+        } else {
+            uint e = 0u;
+            uint m = man;
+            while ((m & 0x400u) == 0u) {
+                m <<= 1u;
+                e += 1u;
+            }
+            bits = sign | ((127u - 14u - e) << 23u) | ((m & 0x3ffu) << 13u);
+        }
+    } else if (exp == 0x1fu) {
+        bits = sign | 0x7f800000u | (man << 13u);
+    } else {
+        bits = sign | ((exp + 127u - 15u) << 23u) | (man << 13u);
+    }
+    return uintBitsToFloat(bits);
+}
+
+float kv_at(uint ei) {
+#ifdef FLINT_KV_FP16
+    const uint w = kv.words[ei >> 1u];
+    const uint h = ((ei & 1u) != 0u) ? (w >> 16u) : (w & 0xffffu);
+    return half_to_float(h);
+#else
+    return uintBitsToFloat(kv.words[ei]);
+#endif
+}
+#endif
+
+#if defined(FLINT_KERNEL_ATTN_SCORES)
+layout(push_constant) uniform Pc {
+    uint pos; uint heads; uint kv_heads; uint head_dim; uint kv_width; uint max_pos;
+    uint inv_sqrt_bits; uint seg_start; uint seg_len; uint base_elem;
+} pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { float q[]; } b0;
+layout(std430, set = 0, binding = 2) writeonly buffer B2 { float scores[]; } b2;
+void main() {
+    const uint tid = gl_GlobalInvocationID.x;
+    if (tid >= pc.heads * pc.seg_len) return;
+    const uint h = tid / pc.seg_len;
+    const uint lj = tid % pc.seg_len;
+    const uint j = pc.seg_start + lj;
+    const uint kvh = h / (pc.heads / pc.kv_heads);
+    const uint qoff = h * pc.head_dim;
+    double acc = 0.0;
+    const uint kbase = pc.base_elem + lj * pc.kv_width + kvh * pc.head_dim;
+    for (uint i = 0u; i < pc.head_dim; ++i) acc += double(b0.q[qoff + i]) * double(kv_at(kbase + i));
+    b2.scores[h * pc.max_pos + j] = float(acc) * uintBitsToFloat(pc.inv_sqrt_bits);
+}
+#endif
+
+#if defined(FLINT_KERNEL_ATTN_SOFTMAX)
+layout(push_constant) uniform Pc { uint pos; uint first; uint heads; uint max_pos; uint has_sink; } pc;
+layout(std430, set = 0, binding = 0) buffer B0 { float scores[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float sinks[]; } b1;
+
+void main() {
+    const uint h = gl_GlobalInvocationID.x;
+    if (h >= pc.heads) return;
+    const uint base = h * pc.max_pos + pc.first;
+    const uint count = pc.pos - pc.first + 1u;
+    const bool has_sink = pc.has_sink != 0u;
+    const float inf = uintBitsToFloat(0x7f800000u);
+    const float sink = has_sink ? b1.sinks[h] : -inf;
+    float top = sink;
+    for (uint i = 0u; i < count; ++i) top = max(top, b0.scores[base + i]);
+    if (!(top < inf && top > -inf)) {
+        for (uint i = 0u; i < count; ++i) b0.scores[base + i] = 0.0;
+        return;
+    }
+    // Same rounding sequence as flint::softmax_with_sink: float subtraction, double exp, the
+    // exponential rounded back to float before the double denominator sum, and double division.
+    const double sink_exp = has_sink ? exp_double(double(sink - top)) : 0.0;
+    double denom = sink_exp;
+    for (uint i = 0u; i < count; ++i) {
+        const float e = float(exp_double(double(b0.scores[base + i] - top)));
+        b0.scores[base + i] = e;
+        denom += double(e);
+    }
+    if (denom <= 0.0) {
+        for (uint i = 0u; i < count; ++i) b0.scores[base + i] = 0.0;
+        return;
+    }
+    for (uint i = 0u; i < count; ++i) b0.scores[base + i] = float(double(b0.scores[base + i]) / denom);
+}
+#endif
+
+#if defined(FLINT_KERNEL_ATTN_OUTPUT)
+layout(push_constant) uniform Pc {
+    uint heads; uint kv_heads; uint head_dim; uint kv_width; uint max_pos;
+    uint seg_start; uint seg_len; uint base_elem; uint acc_flag;
+} pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { float probs[]; } b0;
+layout(std430, set = 0, binding = 2) buffer B2 { float outv[]; } b2;
+void main() {
+    const uint tid = gl_GlobalInvocationID.x;
+    if (tid >= pc.heads * pc.head_dim) return;
+    const uint h = tid / pc.head_dim;
+    const uint i = tid % pc.head_dim;
+    const uint kvh = h / (pc.heads / pc.kv_heads);
+    precise float acc = pc.acc_flag != 0u ? b2.outv[tid] : 0.0;
+    const uint poff = h * pc.max_pos + pc.seg_start;
+    const uint vbase = pc.base_elem + kvh * pc.head_dim + i;
+    for (uint lj = 0u; lj < pc.seg_len; ++lj) {
+        const float p = b0.probs[poff + lj];
+        precise float prod = p * kv_at(vbase + lj * pc.kv_width);
+        acc = acc + prod;
+    }
+    b2.outv[tid] = acc;
+}
+#endif

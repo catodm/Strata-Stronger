@@ -82,11 +82,18 @@ class MixedPcHardware(unittest.TestCase):
         hw = update_cmd.requested_hardware("nvidia", environ={})
         self.assertEqual((hw["backend"], hw["cuda_archs"], hw["gfx"]), ("cuda", ["sm_86"], []))
 
-    def test_a_word_that_names_no_family_is_still_answered_by_the_feed(self):
+    def test_a_requested_vulkan_needs_a_vulkan_package_in_the_feed(self):
         hw = update_cmd.requested_hardware("vulkan", environ={})
+        self.assertEqual((hw["backend"], hw["backend_source"]), ("vulkan", "requested"))
         pick, reasons = feedmod.select_engine(FEED, hw)
         self.assertIsNone(pick)
         self.assertTrue(any("needs vulkan" in r for r in reasons))
+
+    def test_a_word_that_names_no_family_is_still_answered_by_the_feed(self):
+        hw = update_cmd.requested_hardware("opencl", environ={})
+        pick, reasons = feedmod.select_engine(FEED, hw)
+        self.assertIsNone(pick)
+        self.assertTrue(any("needs opencl" in r for r in reasons))
 
     def test_the_make_guard_lets_the_named_family_through(self):
         ctx = mock.Mock(hardware=update_cmd.requested_hardware("amd", environ={}))

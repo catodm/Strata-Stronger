@@ -550,7 +550,7 @@ def clean_backend_name(value) -> str:
     """What the person typed for --backend, as an engine family name: 'intel' -> 'sycl', 'NVIDIA' -> 'cuda'; '' when it names none."""
     name = str(value or "").strip().lower()
     name = BACKEND_ALIASES.get(name, name)
-    return name if name in ("cuda", "hip", "sycl") else ""
+    return name if name in ("cuda", "hip", "sycl", "vulkan") else ""
 
 
 def saved_backend(environ=None) -> str | None:
@@ -563,6 +563,8 @@ def saved_backend(environ=None) -> str | None:
         return None
     if not value:
         return None
+    if value == "vulkan":
+        return value if backend_supported(value)[0] else None
     here = gpu_makes_present()
     return value if (not here or value in here) else None
 

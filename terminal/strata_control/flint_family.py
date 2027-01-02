@@ -397,23 +397,25 @@ EOS_DEVELOPER_ID = 150_018
 ASSISTANT_ID = 150_004
 END_TEXTS = ("<|end_of_text|>", "<|user|>", "<|observation|>", "<|developer|>")
 
-#: All four GPU lanes are implemented. CUDA is hardware-validated (RTX 3080); HIP is a preview
-#: validated by the engine test suite on a Radeon 780M (Linux); SYCL and Metal are written from
-#: scratch but have not been hardware-tested in this build.
-BACKENDS = ("cuda", "hip", "sycl", "metal")
+#: All five GPU lanes are implemented. CUDA is hardware-validated (RTX 3080); HIP is a preview
+#: validated by the engine test suite on a Radeon 780M (Linux); Vulkan is a preview validated by the
+#: engine test suite on RADV (Radeon 780M) and llvmpipe (software Vulkan) on Linux; SYCL and Metal
+#: are written from scratch but have not been hardware-tested in this build.
+BACKENDS = ("cuda", "hip", "sycl", "metal", "vulkan")
 UNTESTED_BACKENDS = ("sycl", "metal")   # HIP has passed the engine test suite on Radeon 780M (gfx1100, ROCm 7.17, Linux)
-PREVIEW_BACKENDS = ("hip", "sycl", "metal")
+PREVIEW_BACKENDS = ("hip", "sycl", "metal", "vulkan")
 SHIPPED_BACKENDS = {
-    "windows-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False},
-    "linux-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False},
-    "linux-aarch64": {"cuda": True, "hip": False, "sycl": False, "metal": False},
-    "macos-arm64": {"cuda": False, "hip": False, "sycl": False, "metal": True},
+    "windows-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False, "vulkan": True},
+    "linux-x86_64": {"cuda": True, "hip": True, "sycl": True, "metal": False, "vulkan": True},
+    "linux-aarch64": {"cuda": True, "hip": False, "sycl": False, "metal": False, "vulkan": False},
+    "macos-arm64": {"cuda": False, "hip": False, "sycl": False, "metal": True, "vulkan": False},
 }
 _BACKEND_LABELS = {
     "cuda": "NVIDIA CUDA",
     "hip": "AMD ROCm / HIP",
     "sycl": "Intel Arc (SYCL)",
     "metal": "Apple Silicon (Metal)",
+    "vulkan": "Vulkan",
 }
 SOURCE_ENV = "STRATA_FLINT_SOURCE"
 SHOW_ENV = "STRATA_FLINT_SHOW"
@@ -463,9 +465,11 @@ def host_platform() -> str:
     return "linux-aarch64" if arm else "linux-x86_64"
 
 
-def backend_of(*, hip: bool = False, darwin: bool = False, sycl: bool = False) -> str:
+def backend_of(*, hip: bool = False, darwin: bool = False, sycl: bool = False, vulkan: bool = False) -> str:
     if darwin:
         return "metal"
+    if vulkan:
+        return "vulkan"
     if sycl:
         return "sycl"
     if hip:
@@ -501,6 +505,10 @@ def preview_words(backend: str | None) -> str | None:
     if be == "hip":
         return ("Recursive Flint v1.1 on AMD ROCm / HIP is a preview: validated on Radeon 780M (gfx1100) with ROCm 7.17 on Linux; "
                 "other AMD cards are untested preview.")
+    if be == "vulkan":
+        return ("Recursive Flint v1.1 on Vulkan is a preview: validated on Linux with RADV (Radeon 780M) and llvmpipe (software "
+                "Vulkan); other Vulkan devices, including Windows, are untested preview. It needs a device with 64-bit float "
+                "shader support (shaderFloat64).")
     if be not in PREVIEW_BACKENDS:
         return None
     label = _BACKEND_LABELS.get(be, be)

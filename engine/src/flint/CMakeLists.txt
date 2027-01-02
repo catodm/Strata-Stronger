@@ -6,9 +6,11 @@
 #   -DSTRATA_ENABLE_HIP=ON   AMD ROCm / HIP     (Windows / Linux x86_64)
 #   -DSTRATA_ENABLE_SYCL=ON  Intel oneAPI SYCL  (Windows / Linux x86_64)
 #   -DSTRATA_ENABLE_METAL=ON Apple Metal        (macOS arm64)
+#   -DSTRATA_ENABLE_VULKAN=ON Vulkan compute    (Windows / Linux x86_64; needs glslc and shaderFloat64)
 # With no GPU lane selected the same code runs in host emulation mode (used by the tests).
-# The HIP, SYCL and Metal lanes are written from scratch. HIP has passed the engine test suite on a
-# Radeon 780M (Linux); the SYCL and Metal lanes are not hardware-validated in this build.
+# The HIP, SYCL, Metal and Vulkan lanes are written from scratch. HIP has passed the engine test suite on a
+# Radeon 780M (Linux) and Vulkan on a Radeon 780M (RADV) and llvmpipe (Linux); the SYCL and Metal lanes
+# are not hardware-validated in this build.
 # Nothing here links ggml or llama.cpp.
 
 cmake_minimum_required(VERSION 3.24)
@@ -46,16 +48,17 @@ option(STRATA_ENABLE_CUDA "Build the strata-flint NVIDIA CUDA lane (needs the CU
 option(STRATA_ENABLE_HIP "Build the strata-flint AMD ROCm/HIP lane (needs the ROCm toolkit)" OFF)
 option(STRATA_ENABLE_SYCL "Build the strata-flint Intel oneAPI SYCL lane (needs DPC++ / icpx)" OFF)
 option(STRATA_ENABLE_METAL "Build the strata-flint Apple Metal lane (macOS arm64)" OFF)
+option(STRATA_ENABLE_VULKAN "Build the strata-flint Vulkan compute lane (needs the Vulkan SDK and glslc)" OFF)
 set(STRATA_SYCL_AOT "spir64,bmg-g31,bmg-g21" CACHE STRING "SYCL AOT targets (e.g. spir64,bmg-g31,bmg-g21 or empty for SPIR-V JIT)")
 
 set(_flint_backends 0)
-foreach(_flint_opt STRATA_ENABLE_CUDA STRATA_ENABLE_HIP STRATA_ENABLE_SYCL STRATA_ENABLE_METAL)
+foreach(_flint_opt STRATA_ENABLE_CUDA STRATA_ENABLE_HIP STRATA_ENABLE_SYCL STRATA_ENABLE_METAL STRATA_ENABLE_VULKAN)
   if(${_flint_opt})
     math(EXPR _flint_backends "${_flint_backends} + 1")
   endif()
 endforeach()
 if(_flint_backends GREATER 1)
-  message(FATAL_ERROR "strata-flint: enable only one of STRATA_ENABLE_CUDA, STRATA_ENABLE_HIP, STRATA_ENABLE_SYCL, STRATA_ENABLE_METAL")
+  message(FATAL_ERROR "strata-flint: enable only one of STRATA_ENABLE_CUDA, STRATA_ENABLE_HIP, STRATA_ENABLE_SYCL, STRATA_ENABLE_METAL, STRATA_ENABLE_VULKAN")
 endif()
 
 if(STRATA_ENABLE_CUDA)
@@ -128,10 +131,53 @@ elseif(STRATA_ENABLE_METAL)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/metal/flint_kernels.metal" FLINT_METAL_KERNEL_SOURCE)
   configure_file("${CMAKE_CURRENT_SOURCE_DIR}/metal/flint_kernels_embedded.h.in"
                  "${CMAKE_CURRENT_BINARY_DIR}/flint_kernels_embedded.h" @ONLY)
+elseif(STRATA_ENABLE_VULKAN)
+  find_package(Vulkan REQUIRED)
+  find_program(FLINT_GLSLAC NAMES glslc glslc.exe HINTS "$ENV{VULKAN_SDK}/bin" REQUIRED)
+  # Compile each compute kernel from vulkan/flint_kernels.comp to SPIR-V and embed the words so the
+  # executable needs no external .spv file at start-up (same idea as the embedded Metal source).
+  set(_flint_vulkan_names rms_scale rmsnorm headnorm matvec swiglu axpy softcap rope scores_f32 scores_f16 softmax out_f32 out_f16)
+  set(_flint_vulkan_defs FLINT_KERNEL_RMSSCALE FLINT_KERNEL_RMSNORM FLINT_KERNEL_HEADNORM
+      FLINT_KERNEL_MATVEC FLINT_KERNEL_SWIGLU FLINT_KERNEL_AXPY FLINT_KERNEL_SOFTCAP FLINT_KERNEL_ROPE
+      FLINT_KERNEL_ATTN_SCORES FLINT_KERNEL_ATTN_SCORES FLINT_KERNEL_ATTN_SOFTMAX FLINT_KERNEL_ATTN_OUTPUT
+      FLINT_KERNEL_ATTN_OUTPUT)
+  list(LENGTH _flint_vulkan_names _flint_vulkan_count)
+  set(_flint_vulkan_header "// Generated from vulkan/flint_kernels.comp by glslc at configure time. Do not edit.\n#pragma once\n#include <cstdint>\n")
+  math(EXPR _flint_vulkan_last "${_flint_vulkan_count} - 1")
+  foreach(_i RANGE 0 ${_flint_vulkan_last})
+    list(GET _flint_vulkan_names ${_i} _name)
+    list(GET _flint_vulkan_defs ${_i} _def)
+    set(_defs "-D${_def}")
+    if(_name STREQUAL "scores_f16" OR _name STREQUAL "out_f16")
+      list(APPEND _defs "-DFLINT_KV_FP16")
+    endif()
+    set(_spv "${CMAKE_CURRENT_BINARY_DIR}/flint_vulkan_${_name}.spv")
+    execute_process(
+      COMMAND "${FLINT_GLSLAC}" --target-env=vulkan1.1 -fshader-stage=compute ${_defs}
+              "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/flint_kernels.comp" -o "${_spv}"
+      RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+    if(NOT _rc EQUAL 0)
+      message(FATAL_ERROR "strata-flint Vulkan: glslc failed for ${_name}: ${_err}")
+    endif()
+    file(READ "${_spv}" _hex HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])([0-9a-f][0-9a-f])([0-9a-f][0-9a-f])([0-9a-f][0-9a-f])"
+                         "0x\\4\\3\\2\\1," _words "${_hex}")
+    string(APPEND _flint_vulkan_header "static const uint32_t kFlintSpv_${_name}[] = {${_words}};\n")
+  endforeach()
+  set(_vulkan_header_path "${CMAKE_CURRENT_BINARY_DIR}/flint_vulkan_embedded.h")
+  set(_vulkan_header_old "")
+  if(EXISTS "${_vulkan_header_path}")
+    file(READ "${_vulkan_header_path}" _vulkan_header_old)
+  endif()
+  if(NOT _vulkan_header_old STREQUAL _flint_vulkan_header)
+    file(WRITE "${_vulkan_header_path}" "${_flint_vulkan_header}")
+  endif()
 endif()
 
 if(STRATA_ENABLE_METAL)
   set(FLINT_SOURCES flint_main.cpp flint_ref.cpp flint_metal_engine.mm)
+elseif(STRATA_ENABLE_VULKAN)
+  set(FLINT_SOURCES flint_main.cpp flint_ref.cpp flint_vulkan_engine.cpp)
 else()
   set(FLINT_SOURCES flint_main.cpp flint_ref.cpp flint_gpu_engine.cpp)
 endif()
@@ -170,6 +216,9 @@ function(flint_configure_target target)
     target_compile_definitions(${target} PRIVATE FLINT_METAL)
     target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>" -ffp-contract=off -O2)
     target_link_libraries(${target} PRIVATE "-framework Metal" "-framework Foundation")
+  elseif(STRATA_ENABLE_VULKAN)
+    target_compile_definitions(${target} PRIVATE FLINT_VULKAN)
+    target_link_libraries(${target} PRIVATE Vulkan::Vulkan)
   endif()
 endfunction()
 
@@ -192,6 +241,8 @@ if(STRATA_BUILD_FLINT_TESTS)
   enable_testing()
   if(STRATA_ENABLE_METAL)
     set(FLINT_TEST_SOURCES tests/flint_unit_tests.cpp flint_ref.cpp flint_metal_engine.mm)
+  elseif(STRATA_ENABLE_VULKAN)
+    set(FLINT_TEST_SOURCES tests/flint_unit_tests.cpp flint_ref.cpp flint_vulkan_engine.cpp)
   else()
     set(FLINT_TEST_SOURCES tests/flint_unit_tests.cpp flint_ref.cpp flint_gpu_engine.cpp)
   endif()

@@ -2,9 +2,12 @@
 """Build and package the Recursive Flint / Flint v1.1 engine (`strata-flint`, shape `flint`) for release feeds.
 
 Supports Windows/Linux NVIDIA CUDA 12 & 13 (plus DGX Spark linux-aarch64 CUDA 13), Windows/Linux
-AMD ROCm/HIP, Windows/Linux Intel oneAPI SYCL, and macOS Apple Metal (macos-arm64). Local only:
-nothing is uploaded or signed here. The HIP lane has passed the engine test suite on a Radeon 780M
-(Linux); other AMD cards and the SYCL and Metal lanes have not been hardware-tested.
+AMD ROCm/HIP, Windows/Linux Intel oneAPI SYCL, Windows/Linux Vulkan (any device with 64-bit float
+shaders; needs glslc), and macOS Apple Metal (macos-arm64). Local only: nothing is uploaded or
+signed here. The HIP lane has passed the engine test suite on a Radeon 780M (Linux); the Vulkan
+lane has passed it on RADV (Radeon 780M) and llvmpipe (software Vulkan) on Linux, and is a preview
+that needs shaderFloat64; other AMD cards and the SYCL, Metal and Windows Vulkan lanes have not
+been hardware-tested.
 
     python tools/packaging/flint/build.py --backend cuda --variant cuda13 --dry-run
     python tools/packaging/flint/build.py --backend cuda --variant cuda12 --platform windows-x86_64 --dry-run
@@ -13,6 +16,8 @@ nothing is uploaded or signed here. The HIP lane has passed the engine test suit
     python tools/packaging/flint/build.py --backend hip --platform windows-x86_64 --dry-run
     python tools/packaging/flint/build.py --backend sycl --platform linux-x86_64 --dry-run
     python tools/packaging/flint/build.py --backend sycl --platform windows-x86_64 --dry-run
+    python tools/packaging/flint/build.py --backend vulkan --platform linux-x86_64 --dry-run
+    python tools/packaging/flint/build.py --backend vulkan --platform windows-x86_64 --dry-run
     python tools/packaging/flint/build.py --backend metal --platform macos-arm64 --dry-run
 """
 from __future__ import annotations
@@ -40,7 +45,7 @@ import engine_version  # noqa: E402
 SHAPE = "flint"
 PROGRAM = "strata-flint"
 MODEL_FAMILY = "flint-v1.1"
-BACKENDS = ("cuda", "hip", "sycl", "metal")
+BACKENDS = ("cuda", "hip", "sycl", "vulkan", "metal")
 PLATFORMS = ("linux-x86_64", "linux-aarch64", "windows-x86_64", "macos-arm64")
 
 # CUDA architectures: the same NVIDIA fleet lists as the other shape engines. The Flint CUDA lane has
@@ -279,6 +284,19 @@ def make_plan(
             f"-DSTRATA_SYCL_AOT={cmake_archs}",
             *list(extra_cmake or []),
         ]
+    elif backend == "vulkan":
+        manifest_archs = ["vulkan"]                    # any Vulkan device with shaderFloat64; no vendor- or arch-specific code
+        toolkit = "vulkan-sdk"
+        notes.append("Vulkan package (engine test suite passed on RADV Radeon 780M and llvmpipe on Linux; other devices, "
+                     "and Windows, not hardware-validated; needs shaderFloat64)")
+        cfg = [
+            "cmake", "-G", "Ninja", "-S", str(src), "-B", str(build),
+            *release_flags(platform),
+            f"-DFLINT_VERSION={ver}",
+            "-DSTRATA_BUILD_FLINT_TESTS=OFF",
+            "-DSTRATA_ENABLE_VULKAN=ON",
+            *list(extra_cmake or []),
+        ]
     else:  # metal
         manifest_archs = ["apple-gpu"]
         toolkit = "xcode-clt"
@@ -388,6 +406,15 @@ def check_toolkit(plan: Plan, args) -> None:
             version = next((w for w in got.replace(",", " ").split() if w[:1].isdigit() and "." in w), "")
         if not version:
             version = getattr(args, "toolkit_version", "") or ""
+    elif backend == "vulkan":
+        exe = shutil.which("glslc")
+        if not exe and plan["platform"].startswith("windows"):
+            sdk = Path(os.environ.get("VULKAN_SDK") or "")
+            if str(sdk) not in ("", ".") and (sdk / "Bin" / "glslc.exe").is_file():
+                exe = str(sdk / "Bin" / "glslc.exe")
+        if not exe:
+            raise SystemExit("build.py: a Vulkan build needs glslc (the Vulkan SDK's shader compiler) on PATH"
+                             + ("; install the Vulkan SDK or set VULKAN_SDK" if plan["platform"].startswith("windows") else ""))
     finalize_build_id(plan, version)
 
 
@@ -505,6 +532,8 @@ def execute(plan: Plan, args) -> int:
                 rocm = os.environ.get("ROCM_PATH") or "/opt/rocm"
                 libsearch = [os.path.join(rocm, d) for d in ("lib", "lib64", "lib/rocm_sysdeps/lib") if os.path.isdir(os.path.join(rocm, d))]
                 extra = []
+            elif backend == "vulkan":
+                libsearch, extra = [], []      # libvulkan.so.1 is the driver's loader (recorded in SYSTEM-LIBS), nothing is bundled
             else:
                 oneapi_root = Path(args.oneapi or os.environ.get("ONEAPI_ROOT") or "/opt/intel/oneapi")
                 libsearch = [str(oneapi_root / sub) for sub in ("compiler/latest/lib", "tcm/latest/lib", "umf/latest/lib", "mkl/latest/lib") if (oneapi_root / sub).is_dir()]

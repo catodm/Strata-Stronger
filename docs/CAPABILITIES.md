@@ -58,11 +58,11 @@ Model guide: [FLINT.md](FLINT.md).
 
 | Hardware | Packaged | Supported | Limits | Measured |
 | --- | --- | --- | --- | --- |
-| NVIDIA on Windows | `cuda-cuda12`, `cuda-cuda13` | supported: CUDA; RTX 3080 (sm_86) validated | Text only; one request at a time; 4K-64K context; no draft layer. GTX 10-series and older are not listed. | [FLINT.md](FLINT.md) |
-| NVIDIA on Linux | `cuda-cuda12`, `cuda-cuda13` | package present, untested | CUDA package present; no Linux run is documented yet. | - |
+| NVIDIA on Windows | `cuda-cuda12`, `cuda-cuda13` | supported: CUDA; RTX 3080 (sm_86) validated | Text only; one request at a time; 4K-64K context; no draft layer. GTX 10-series and older are not listed. A preview Vulkan engine (not in the signed feed) builds locally with --build. | [FLINT.md](FLINT.md) |
+| NVIDIA on Linux | `cuda-cuda12`, `cuda-cuda13` | package present, untested | CUDA package present; no Linux run is documented yet. A preview Vulkan engine (not in the signed feed) builds locally with --build. | - |
 | NVIDIA DGX Spark | `cuda-cuda13` | package present, untested | CUDA package present for Linux arm64; no DGX Spark run is documented yet. | - |
-| AMD on Windows | `hip` | package present, untested | HIP engine implemented; package present but not tested on AMD hardware. | - |
-| AMD on Linux | `hip-halo`, `hip-rx6000`, `hip-rx7900`, `hip-rx9070` | package present, untested | HIP engine implemented; package present but not tested on AMD hardware. | - |
-| Intel Arc on Linux | `sycl` | package present, untested | SYCL engine implemented; package present but not tested on Intel Arc hardware. | - |
-| Intel Arc on Windows | `sycl` | package present, untested | SYCL engine implemented; package present but not tested on Intel Arc hardware. | - |
+| AMD on Windows | `hip` | package present, untested | HIP engine implemented; package present but not tested on AMD hardware. A preview Vulkan engine (not in the signed feed) builds locally with --build. | - |
+| AMD on Linux | `hip-halo`, `hip-rx6000`, `hip-rx7900`, `hip-rx9070` | package present, untested | HIP engine implemented; package present but not tested on AMD hardware. A preview Vulkan engine (not in the signed feed) builds locally with --build. | - |
+| Intel Arc on Linux | `sycl` | package present, untested | SYCL engine implemented; package present but not tested on Intel Arc hardware. A preview Vulkan engine (not in the signed feed) builds locally with --build. | - |
+| Intel Arc on Windows | `sycl` | package present, untested | SYCL engine implemented; package present but not tested on Intel Arc hardware. A preview Vulkan engine (not in the signed feed) builds locally with --build. | - |
 | Apple silicon | `metal` | package present, untested | Metal engine implemented; package present but not tested on Apple Silicon. | - |

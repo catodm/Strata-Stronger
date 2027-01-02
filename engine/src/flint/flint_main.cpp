@@ -40,7 +40,7 @@ using namespace flint;
 
 void usage() {
     std::fprintf(stderr,
-                 "strata-flint - Recursive Flint / Flint v1.1 engine (CPU reference, CUDA, HIP, SYCL or Metal)\n"
+                 "strata-flint - Recursive Flint / Flint v1.1 engine (CPU reference, CUDA, HIP, SYCL, Vulkan or Metal)\n"
                  "\n"
                  "  strata-flint --info FILE\n"
                  "  strata-flint --ref FILE --tokens 1,2,3 [--gen N] [--top K] [--positions N]\n"

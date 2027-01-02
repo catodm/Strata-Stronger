@@ -4,7 +4,7 @@
 // with text pipes and talks to it in lines; the tokenizer, the chat template, tool-call parsing
 // and the HTTP APIs stay in Python (ids in, ids out).
 //
-//   stdout, at start:   INFO engine=strata-flint-serve-0 arch=flint backend=<cuda|hip|sycl|metal|host emulation> kv=<fp32|fp16> model=... layers=N vocab=N
+//   stdout, at start:   INFO engine=strata-flint-serve-0 arch=flint backend=<cuda|hip|sycl|vulkan|metal|host emulation> kv=<fp32|fp16> model=... layers=N vocab=N
 //                       READY <max_context> stop
 //   stdin, per request: GEN <max_new> [temperature=F top_p=F top_k=N min_p=F seed=N ignore_eos=0|1] id,id,...
 //   stdout, per request: [RESUME n]                        (the reused prefix, before the first PP)

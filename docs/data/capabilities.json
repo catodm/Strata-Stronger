@@ -160,13 +160,13 @@
     "nvidia_win": {
      "supported": "yes",
      "hardware": "CUDA; RTX 3080 (sm_86) validated",
-     "limits": "Text only; one request at a time; 4K-64K context; no draft layer. GTX 10-series and older are not listed.",
+     "limits": "Text only; one request at a time; 4K-64K context; no draft layer. GTX 10-series and older are not listed. A preview Vulkan engine (not in the signed feed) builds locally with --build.",
      "measured": "[FLINT.md](FLINT.md)"
     },
     "nvidia_linux": {
      "supported": "untested",
      "hardware": "",
-     "limits": "CUDA package present; no Linux run is documented yet.",
+     "limits": "CUDA package present; no Linux run is documented yet. A preview Vulkan engine (not in the signed feed) builds locally with --build.",
      "measured": ""
     },
     "nvidia_spark": {
@@ -178,25 +178,25 @@
     "amd_win": {
      "supported": "untested",
      "hardware": "",
-     "limits": "HIP engine implemented; package present but not tested on AMD hardware.",
+     "limits": "HIP engine implemented; package present but not tested on AMD hardware. A preview Vulkan engine (not in the signed feed) builds locally with --build.",
      "measured": ""
     },
     "amd_linux": {
      "supported": "untested",
      "hardware": "",
-     "limits": "HIP engine implemented; package present but not tested on AMD hardware.",
+     "limits": "HIP engine implemented; package present but not tested on AMD hardware. A preview Vulkan engine (not in the signed feed) builds locally with --build.",
      "measured": ""
     },
     "intel_linux": {
      "supported": "untested",
      "hardware": "",
-     "limits": "SYCL engine implemented; package present but not tested on Intel Arc hardware.",
+     "limits": "SYCL engine implemented; package present but not tested on Intel Arc hardware. A preview Vulkan engine (not in the signed feed) builds locally with --build.",
      "measured": ""
     },
     "intel_win": {
      "supported": "untested",
      "hardware": "",
-     "limits": "SYCL engine implemented; package present but not tested on Intel Arc hardware.",
+     "limits": "SYCL engine implemented; package present but not tested on Intel Arc hardware. A preview Vulkan engine (not in the signed feed) builds locally with --build.",
      "measured": ""
     },
     "mac": {

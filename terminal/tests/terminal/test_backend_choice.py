@@ -21,8 +21,8 @@ class SavedChoice(unittest.TestCase):
         return {"STRATA_SETTINGS_FILE": str(Path(d) / "settings.json")}
 
     def test_names_people_type(self):
-        self.assertEqual([ec.clean_backend_name(x) for x in ("Intel", "nvidia", "AMD", "sycl", "arc", "toaster", "")],
-                         ["sycl", "cuda", "hip", "sycl", "sycl", "", ""])
+        self.assertEqual([ec.clean_backend_name(x) for x in ("Intel", "nvidia", "AMD", "sycl", "arc", "vulkan", "VULKAN", "toaster", "")],
+                         ["sycl", "cuda", "hip", "sycl", "sycl", "vulkan", "vulkan", "", ""])
 
     def test_a_saved_choice_decides_and_keeps_the_other_settings(self):
         with tempfile.TemporaryDirectory() as d:

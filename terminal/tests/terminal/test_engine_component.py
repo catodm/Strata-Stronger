@@ -253,8 +253,9 @@ class Where(unittest.TestCase):
 
     def test_backend_override_is_validated(self):
         self.assertEqual(ec.detect_backend({"STRATA_ENGINE_BACKEND": "HIP"}), ("hip", "environment"))
+        self.assertEqual(ec.detect_backend({"STRATA_ENGINE_BACKEND": "vulkan"}), ("vulkan", "environment"))
         with self.assertRaises(ec.ComponentProblem):
-            ec.detect_backend({"STRATA_ENGINE_BACKEND": "vulkan"})
+            ec.detect_backend({"STRATA_ENGINE_BACKEND": "opencl"})
 
     def test_detection_runs_only_read_only_tools(self):
         calls = []

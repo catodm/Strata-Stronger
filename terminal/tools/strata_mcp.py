@@ -3580,9 +3580,11 @@ def tool_defs(models: dict, families: dict, contexts: list) -> list:
                      "description": "one GPU, as nvidia-smi numbers them (default: the one with the most VRAM)"},
              "gpus": {"type": "string", "pattern": GPUS_PATTERN, "maxLength": 40,
                       "description": "several GPUs sharing the model: '0,2' or 'all' (experimental)"},
-             "backend": {"type": "string", "enum": ["auto", "cuda", "hip", "sycl"],
+             "backend": {"type": "string", "enum": ["auto", "cuda", "hip", "sycl", "vulkan"],
                          "description": "auto (default), cuda = NVIDIA, hip = AMD on Linux (experimental), sycl = Intel Arc on Linux "
-                                        "(experimental; the model's files must already be on this computer: gguf_dir)"},
+                                        "(experimental; the model's files must already be on this computer: gguf_dir), "
+                                        "vulkan = Recursive Flint only, PREVIEW (measured on Linux; compiled by the Terminal's "
+                                        "setup --backend vulkan --build, not fetched from the feed: ask the person to run that)"},
              "low_ram": {"type": "string", "enum": ["auto", "on", "off", "resident", "mmap"],
                          "description": "setup's low-RAM mode (default auto)"},
              "port": {**port, "description": "the port the model will listen on (default 8080)"},
@@ -4181,6 +4183,13 @@ class Tools:
                 run_id = custom_models.run_tag(family, label, str(local), used)
             except ValueError:
                 raise ToolError("custom_label is for Qwen3.8-Flash-Next, Qwen3.6-35B-A3B, HY-4 Flash and Inkling-2-Mini model files")
+        if backend == "vulkan":                       # the Vulkan lane is a local preview build; the feed has no package for it yet
+            if not md.get("flint"):
+                raise ToolError("--backend vulkan drives the Recursive Flint / Flint v1.1 engine only; pick another backend for this model")
+            raise ToolError(f"Recursive Flint on Vulkan is a preview the app cannot install yet: the signed feed has no Vulkan engine "
+                            "package. Build it on this computer from a source checkout with "
+                            f"{'START-HERE.bat' if WIN else './setup.sh'} --family {family} --backend vulkan --build"
+                            " (it needs the Vulkan headers and glslc, which setup fetches when missing)")
         if backend in ("cuda", "hip", "sycl"):
             args += ["--backend", backend]
         if drafter in ("mtp", "dflash2") and backend != "sycl" and (not md.get("hy4") or md.get("gguf")) and not md.get("inkling") and not md.get("ling32") and not md.get("nemochonk") and not md.get("qwen4") and not md.get("glimmer") and not md.get("flint"):

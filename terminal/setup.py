@@ -6562,8 +6562,8 @@ def get_sd_cpp() -> Path:
     return src
 
 
-def vulkan_sdk() -> Path | None:
-    """What a Vulkan build of sd-cli needs (the Vulkan headers and glslc): $VULKAN_SDK, the distribution's packages,
+def vulkan_sdk(what: str = "the image generator", alt: str = "or --image-backend cpu") -> Path | None:
+    """What a Vulkan build needs (the Vulkan headers and glslc): $VULKAN_SDK, the distribution's packages,
     else (Linux) the LunarG SDK unpacked into third_party (no sudo, ~370 MB).  Returns the SDK folder it put on PATH,
     None when the system's files are used."""
     QI = _qimage()
@@ -6573,9 +6573,9 @@ def vulkan_sdk() -> Path | None:
     if not WIN and shutil.which("glslc") and Path("/usr/include/vulkan/vulkan.h").exists():
         return None
     if WIN:
-        fail("compiling the image generator for this GPU (Vulkan) needs the Vulkan SDK",
-             "install it from https://vulkan.lunarg.com/sdk/home#windows, open a new window and run setup again "
-             "(or --image-backend cpu)")
+        fail(f"compiling {what} for this GPU (Vulkan) needs the Vulkan SDK",
+             "install it from https://vulkan.lunarg.com/sdk/home#windows, open a new window and run setup again"
+             + (f" ({alt})" if alt else ""))
     base = ROOT / "third_party" / "vulkan-sdk"
     sdk = base / QI.VULKAN_SDK_VERSION / "x86_64"
     if not (sdk / "bin" / "glslc").exists():
@@ -6595,6 +6595,52 @@ def vulkan_sdk() -> Path | None:
                                                      os.environ.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
     ok(f"Vulkan SDK: {sdk}")
     return sdk
+
+
+VULKAN_DEVICE_TYPES = {     # `vulkaninfo --summary` words -> the engine's own rank (a discrete card first, then an
+    # integrated one, then a virtual one, then a CPU device; flint_vulkan_engine.cpp picks its device the same way)
+    "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU": 4,
+    "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU": 3,
+    "PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU": 2,
+    "PHYSICAL_DEVICE_TYPE_CPU": 1,
+}
+VULKAN_VENDORS = {"0x10de": "nvidia", "0x1002": "amd", "0x8086": "intel", "0x13b5": "arm"}
+VULKAN_CPU_DEVICES = ("llvmpipe", "lavapipe", "softpipe", "swiftshader", "swift shader")
+
+
+def vulkan_gpus() -> list[dict]:
+    """The Vulkan devices of this PC as `vulkaninfo --summary` lists them, in the engine's own order (a discrete card
+    first, then an integrated one, then a virtual one, then a CPU device; flint_vulkan_engine.cpp ranks them the same
+    way).  Each entry carries the memory figure of the card's own probe (nvidia-smi / the amdgpu driver / the Intel
+    table) matched by vendor: a device whose make no probe names carries none, and the engine then asks the device for
+    its heap itself at start (--kv auto).  A CPU device (llvmpipe) is a software one: it runs, slowly, with the whole
+    model in RAM.  Best effort: [] when there is no vulkaninfo (the Vulkan SDK is not installed) or it does not answer."""
+    text = out(["vulkaninfo", "--summary"])
+    cards: list[dict] = []
+    for block in re.split(r"^GPU\d+:$", text, flags=re.M)[1:]:
+        m = re.search(r"^\s*deviceName\s*=\s*(.+)$", block, re.M)
+        if not m:
+            continue
+        kind = next((k for k in VULKAN_DEVICE_TYPES if re.search(r"^\s*deviceType\s*=\s*" + k + r"\s*$", block, re.M)), "")
+        vm = re.search(r"^\s*vendorID\s*=\s*(0x[0-9a-fA-F]+)\s*$", block, re.M)
+        vendor = VULKAN_VENDORS.get(vm.group(1).lower() if vm else "")
+        entry = {"index": len(cards), "name": m.group(1).strip(), "vendor": vendor, "type": kind,
+                 "rank": VULKAN_DEVICE_TYPES.get(kind, 0), "vram_gb": 0.0}
+        if kind == "PHYSICAL_DEVICE_TYPE_CPU" or any(w in entry["name"].lower() for w in VULKAN_CPU_DEVICES):
+            entry.update(cpu=True, uma=True, unified_gb=ram_gb(), vram_gb=ram_gb())
+        else:
+            probes = {"nvidia": gpus(), "amd": amd_gpus(), "intel": ling32_intel_cards()}
+            mine = probes.get(vendor) or []
+            if mine:
+                best = max(mine, key=lambda g: float(g.get("vram_gb") or g.get("unified_gb") or 0.0))
+                for key in ("vram_gb", "unified_gb", "uma", "arch"):
+                    if best.get(key) is not None:
+                        entry[key] = best[key]
+        cards.append(entry)
+    cards.sort(key=lambda g: -int(g.get("rank") or 0))
+    for i, g in enumerate(cards):
+        g["index"] = i
+    return cards
 
 
 def apply_native_runner(src: Path) -> None:
@@ -10734,6 +10780,9 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
                 cfg_cmd += [f"-DCMAKE_HIP_ARCHITECTURES={hip_arch}"]
         elif fb == "sycl":
             cfg_cmd += ["-DCMAKE_C_COMPILER=icx", "-DCMAKE_CXX_COMPILER=" + ("icx" if WIN else "icpx"), "-DSTRATA_ENABLE_SYCL=ON"]
+        elif fb == "vulkan":
+            vulkan_sdk("the Flint engine", alt="")        # the Vulkan headers and glslc; CMake finds the loader itself
+            cfg_cmd += ["-DSTRATA_ENABLE_VULKAN=ON"]
         else:
             cfg_cmd += ["-DSTRATA_ENABLE_METAL=ON"]
         target = "strata-flint"
@@ -10796,6 +10845,8 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
                 _archs = (_gfx,) if _gfx.startswith("gfx") else ("gfx1100", "gfx1201")
             elif _fb == "sycl":
                 _archs = ("intel-arc",)
+            elif _fb == "vulkan":
+                _archs = ("vulkan",)
             else:
                 _archs = ("apple-gpu",)
             _out = shape_engine.engine_dir(shape_engine.root(shape))
@@ -10815,7 +10866,9 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     if getattr(a, "build", False) and not CONTROL:
         from strata_control import shape_engine
         if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, shape_engine.FLINT_SHAPE):
-            fb = "hip" if hip else "metal" if sys.platform == "darwin" else "sycl" if getattr(a, "backend", None) == "sycl" else "cuda"
+            fb = ("hip" if hip else "metal" if sys.platform == "darwin" else
+                  "vulkan" if getattr(a, "backend", None) == "vulkan" else
+                  "sycl" if getattr(a, "backend", None) == "sycl" else "cuda")
             eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False), backend=fb)
             if eng is not None:
                 exe_path = eng / shape_engine.exe_name(shape)
@@ -16775,7 +16828,8 @@ def install_flint(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     say(f"  {fdef['title']} - {fdef['by']}: {fdef['about']}")
     ok(f"model: {fdef['title']}")
     say(f"  Its license: {fdef['license']}")
-    backend = flint_family.backend_of(hip=bool(hip), darwin=sys.platform == "darwin", sycl=getattr(a, "backend", None) == "sycl")
+    backend = flint_family.backend_of(hip=bool(hip), darwin=sys.platform == "darwin", sycl=getattr(a, "backend", None) == "sycl",
+                                      vulkan=getattr(a, "backend", None) == "vulkan")
     if not flint_family.backend_shipped(backend):
         fail(flint_family.not_shipped_words(backend), "choose another model or a supported graphics card")
     if flint_family.preview_words(backend):
@@ -16899,7 +16953,7 @@ def install_flint(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
         cfg["own_gguf_dir"] = str(folder)
     if backend != "cuda":
         cfg["backend"] = backend
-    if gpu.get("count", 1) > 1 or a.gpu is not None:
+    if backend != "vulkan" and (gpu.get("count", 1) > 1 or a.gpu is not None):   # Vulkan always picks its own device
         cfg["gpu"] = gpu["index"]
         cfg["gpus_asked"] = True
     if getattr(a, "host", None):
@@ -16944,6 +16998,48 @@ def flint_intel_setup(a, intel) -> int:
     if getattr(a, "models_dir", None) is None:
         a.models_dir = str(data / "models")
     return install_flint(a, a.family or flint_family.FAMILY, main_gpu, False, [], None, sel if len(sel) > 1 else [], a.port or 8080, ram_gb(), None)
+
+
+def flint_vulkan_setup(a) -> int:
+    """Recursive Flint / Flint v1.1 on a Vulkan device (the Vulkan compute engine strata-flint; preview: measured on
+    RADV Radeon 780M and llvmpipe on Linux).  The engine is compiled on this PC (--build): the signed feed has no
+    Vulkan package yet."""
+    say("Strata: Recursive Flint v1.1 on Vulkan (the Vulkan compute engine strata-flint)")
+    step(1, "checking this computer")
+    if not getattr(a, "build", False):
+        fail("the Vulkan engine is compiled on this PC (--build): the signed feed has no Vulkan package yet",
+             f"add --build: {'START-HERE.bat' if WIN else './setup.sh'} --family {flint_family.FAMILY} --backend vulkan --build "
+             "(it needs the Vulkan headers and glslc; setup fetches the Vulkan SDK when they are missing)")
+    if WIN:
+        warn("the Windows Vulkan lane has not been compiled or hardware-tested yet (it was written for it, and measured on "
+             "Linux only): if it does not build or start, report it (docs/FLINT.md)")
+    if getattr(a, "gpu", None) is not None:
+        fail("--gpu does not pick a Vulkan device: the Vulkan engine always uses the first device in its own order",
+             "remove --gpu: the engine and setup pick the same device (a discrete card first, then an integrated one, then a CPU device)")
+    vulkan_sdk("the Flint engine", alt="")            # the Vulkan headers and glslc (fetches the LunarG SDK on Linux when missing)
+    cards = vulkan_gpus()
+    if not cards:
+        known = gpus() or amd_gpus() or ling32_intel_cards()
+        if not known:
+            fail("no Vulkan device was found (vulkaninfo did not answer)",
+                 "a graphics driver with Vulkan is needed; on Linux install the Vulkan loader and mesa's Vulkan drivers, "
+                 "or the Vulkan SDK (vulkaninfo) for the device list")
+        gpu = {**max(known, key=lambda g: float(g.get("vram_gb") or g.get("unified_gb") or 0.0)), "count": 1}
+        warn("vulkaninfo did not answer: sizing by " + gpu.get("name", "the card the driver reports"))
+    else:
+        gpu = {**cards[0], "count": len(cards)}
+        mem_word = f"{gpu['vram_gb']:.1f} GB video memory" if not gpu.get("cpu") else "the system's memory (a software Vulkan device)"
+        ok(f"Vulkan: {gpu['name']} ({mem_word})" + (f"; {len(cards) - 1} more device(s) listed, the engine picks the same one (a discrete card before an integrated one)" if len(cards) > 1 else ""))
+        if gpu.get("cpu"):
+            warn(f"{gpu['name']} is a software Vulkan device (the CPU): the engine runs on it, but answers very slowly")
+        elif not gpu.get("vram_gb"):
+            say("  (the card's own probe did not name this device, so the memory figure is unknown here: the engine asks the device for its heap at start)")
+    if flint_family.preview_words("vulkan"):
+        warn(flint_family.preview_words("vulkan"))
+    data, _elsewhere = data_folder_for(a)
+    if getattr(a, "models_dir", None) is None:
+        a.models_dir = str(data / "models")
+    return install_flint(a, a.family or flint_family.FAMILY, gpu, False, [], None, [], a.port or 8080, ram_gb(), None)
 
 
 def mac_glimmer_setup(a) -> int:
@@ -17769,10 +17865,12 @@ def main() -> int:
     ap.add_argument("--kv-streaming", choices=["auto", "on", "off"], default="auto",
                     help="from a 64K context: keep the KV cache in RAM and only the attention's window in VRAM (more "
                          "experts fit on the GPU); auto: when the RAM has room for it")
-    ap.add_argument("--backend", choices=["cuda", "hip", "sycl"],
+    ap.add_argument("--backend", choices=["cuda", "hip", "sycl", "vulkan"],
                     help="cuda = NVIDIA (default), hip = AMD RX 7900 / 7800 / 7700 XT, RX 9060 XT / 9070 / AI PRO R9700 on "
                          "Linux or Windows (chosen by itself when the PC has no NVIDIA card Strata can use), "
-                         "sycl = Intel Arc, EXPERIMENTAL: Linux, built from source (docs/INTEL_ARC.md)")
+                         "sycl = Intel Arc, EXPERIMENTAL: Linux, built from source (docs/INTEL_ARC.md), "
+                         "vulkan = Recursive Flint only, PREVIEW: any Vulkan device with 64-bit float shaders "
+                         "(measured on Linux with RADV Radeon 780M and llvmpipe), compiled with --build (docs/FLINT.md)")
     ap.add_argument("--skip-build", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.output == "jsonl":
@@ -17822,6 +17920,13 @@ def main() -> int:
         return prepare_pack_only(a)
     if a.inspect:                                      # headers only: nothing is installed
         sys.exit(subprocess.run([sys.executable, str(ROOT / "tools" / "strata_inspect.py"), *a.inspect[:2]]).returncode)
+    if a.backend == "vulkan":                         # the Vulkan compute engine drives Recursive Flint only (preview)
+        if sys.platform == "darwin":
+            fail("--backend vulkan is not supported on macOS", "Recursive Flint uses Metal there: run it without --backend")
+        if a.family not in FLINT_FAMILIES:
+            fail("--backend vulkan drives the Recursive Flint / Flint v1.1 engine only",
+                 f"add --family {flint_family.FAMILY}, or use --backend cuda/hip/sycl for the other models")
+        return flint_vulkan_setup(a)
     if sys.platform == "darwin":
         if a.family in HY4_FAMILIES or (not a.family and a.model in HY4_FAMILIES["hy4-flash"]["models"]):
             return mac_hy4_setup(a)

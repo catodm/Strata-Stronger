@@ -49,7 +49,7 @@ NVIDIA、AMD、Intel Arc、Apple Silicon の **12 GiB 以上のグラフィッ�
 | --- | --- |
 | **Unsloth** | UD-IQ1\_M, UD-IQ2\_XXS, UD-Q2\_K\_XL, UD-IQ3\_XXS, UD-Q3\_K\_XL, UD-Q4\_K\_XL, UD-Q5\_K\_XL, UD-Q6\_K\_XL, Q8\_0, BF16 |
 
-Recursive Flint / Flint v1.1 は 39.8 B パラメータの Mixture-of-Experts モデルです（約 2.5 B が活性、Apache-2.0）。NVIDIA CUDA（Windows/Linux、検証済み）、AMD ROCm/HIP（Windows/Linux）、Intel Arc SYCL（Windows/Linux）、Apple Metal（macOS arm64）カードで GGUF から直接動作します（AMD HIP レーンは Radeon 780M（gfx1100、ROCm 7.17 Linux）でエンジンテストスイートに合格済みです。他の AMD カードと Intel・Apple 向けレーンはこのビルドでは実機検証していません）。重みはファイルから読み込まれ、カードは会話キャッシュと作業用バッファを保持し、キャッシュは RAM にオーバーフローできます。テキスト専用、1 リクエストずつ、コンテキスト 4K〜64K、このリリースにドラフト層はありません。
+Recursive Flint / Flint v1.1 は 39.8 B パラメータの Mixture-of-Experts モデルです（約 2.5 B が活性、Apache-2.0）。NVIDIA CUDA（Windows/Linux、検証済み）、AMD ROCm/HIP（Windows/Linux）、Intel Arc SYCL（Windows/Linux）、Vulkan（Windows/Linux x86_64、プレビュー、`shaderFloat64` が必要、署名済みフィードには未収録：ローカルで `--build` によりビルド）、Apple Metal（macOS arm64）カードで GGUF から直接動作します（AMD HIP レーンは Radeon 780M（gfx1100、ROCm 7.17 Linux）で、Vulkan レーンは RADV（Radeon 780M）と llvmpipe でエンジンテストスイートに合格済みです。他の AMD カード、他の Vulkan デバイス（Windows を含む）、Intel・Apple 向けレーンはこのビルドでは実機検証していません）。重みはファイルから読み込まれ、カードは会話キャッシュと作業用バッファを保持し、キャッシュは RAM にオーバーフローできます。テキスト専用、1 リクエストずつ、コンテキスト 4K〜64K、このリリースにドラフト層はありません。
 
 [Model card](https://huggingface.co/RecursiveSI/flint-v1.1) · [Unsloth GGUF](https://huggingface.co/unsloth/flint-v1.1-GGUF) · [Engine guide](../FLINT.md)
 

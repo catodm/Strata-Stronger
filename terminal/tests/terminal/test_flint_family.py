@@ -197,22 +197,26 @@ def test_setup_and_mcp_catalog():
 
 
 def test_backends_and_preview_flags():
-    assert fam.BACKENDS == ("cuda", "hip", "sycl", "metal")
+    assert fam.BACKENDS == ("cuda", "hip", "sycl", "metal", "vulkan")
     assert fam.backend_shipped("cuda", "windows-x86_64") and fam.backend_shipped("hip", "windows-x86_64") and fam.backend_shipped("sycl", "windows-x86_64")
     assert fam.backend_shipped("cuda", "linux-x86_64") and fam.backend_shipped("hip", "linux-x86_64") and fam.backend_shipped("sycl", "linux-x86_64")
+    assert fam.backend_shipped("vulkan", "windows-x86_64") and fam.backend_shipped("vulkan", "linux-x86_64")
     assert fam.backend_shipped("metal", "macos-arm64")
     assert not fam.backend_shipped("metal", "linux-x86_64")
+    assert not fam.backend_shipped("vulkan", "linux-aarch64") and not fam.backend_shipped("vulkan", "macos-arm64")
     assert not fam.backend_shipped("hip", "linux-aarch64")
-    for backend in ("hip", "sycl", "metal"):
+    for backend in ("hip", "sycl", "metal", "vulkan"):
         assert "preview" in (fam.preview_words(backend) or "")
         row = __import__("strata_control.flint_fit", fromlist=["fit_row"]).fit_row("UD-Q4_K_XL", 20, 32, backend=backend)
         assert row["shipped"] is True and row["backend_words"] is None
         assert row["preview_words"] == fam.preview_words(backend)
     assert "Radeon 780M (gfx1100) with ROCm 7.17" in fam.preview_words("hip")
     assert "untested preview" in fam.preview_words("hip")
+    assert "RADV (Radeon 780M) and llvmpipe" in fam.preview_words("vulkan")
+    assert "shaderFloat64" in fam.preview_words("vulkan") and "Windows" in fam.preview_words("vulkan")
     for backend in ("sycl", "metal"):
         assert fam.backend_untested(backend)
         assert "untested preview" in (fam.preview_words(backend) or "")
     assert not fam.backend_untested("cuda") and fam.preview_words("cuda") is None
-    assert not fam.backend_untested("hip")
+    assert not fam.backend_untested("hip") and not fam.backend_untested("vulkan")
     assert __import__("strata_control.flint_fit", fromlist=["fit_row"]).fit_row("UD-Q4_K_XL", 20, 32, backend="cuda")["preview_words"] is None

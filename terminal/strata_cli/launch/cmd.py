@@ -211,9 +211,11 @@ def add_parsers(sp: argparse._SubParsersAction) -> list[argparse.ArgumentParser]
     g.add_argument("--full-quality", action="store_true", help=argparse.SUPPRESS)    # DeepSeek (no longer run): accepted, answered in plain words
     g.add_argument("--gpu", metavar="LIST", help="graphics card numbers to use, e.g. 0 or 0,1 (default: the engine's choice). "
                    "With more than one card the engine decides which is the Main card; --gpu-roles (instead of --gpu) sets the roles yourself.")
-    g.add_argument("--backend", metavar="nvidia|amd|intel|auto",
+    g.add_argument("--backend", metavar="nvidia|amd|intel|vulkan|auto",
                    help="which make of graphics card the engine uses on a PC that has cards of more than one make (default: auto = NVIDIA first, "
-                        "then AMD, then Intel). Your choice is remembered for the next launch, update and app; 'auto' forgets it")
+                        "then AMD, then Intel). vulkan = the Recursive Flint engine on any Vulkan device with 64-bit float shaders "
+                        "(PREVIEW, measured on Linux; it is compiled by setup --build, not fetched from the feed). "
+                        "Your choice is remembered for the next launch, update and app; 'auto' forgets it")
     g.add_argument("--gpu-roles", metavar="LIST", help="a role for each graphics card: main, helper or off, e.g. 1=main,0=helper (cards you do not name are off). "
                    "Main does the last steps of every answer; a helper holds part of the model")
     g.add_argument("--tune", type=_choice("a tuning mode", S.TUNE_MODES), metavar="quick|thorough|skip", help="find the fastest settings first (default: skip)")
@@ -608,7 +610,8 @@ def apply_defaults(s: S.LaunchSettings, catalog) -> tuple[S.LaunchSettings, list
         from strata_control import engine_component as _ec
         _b, _how = _ec.detect_backend()
         if _how == "saved choice":
-            notices.append(S.Notice("warn", f"The engine for {_ec.MAKE_NAMES.get(_b, _b)} cards is used (your saved choice). "
+            what = "the Vulkan engine (Recursive Flint only)" if _b == "vulkan" else f"the engine for {_ec.MAKE_NAMES.get(_b, _b)} cards"
+            notices.append(S.Notice("warn", f"{what[0].upper()}{what[1:]} is used (your saved choice). "
                                             "`strata launch --backend auto` goes back to the PC's own choice.", ""))
     except Exception:                                    # noqa: BLE001
         pass
@@ -1138,15 +1141,23 @@ def run_launch(a: argparse.Namespace) -> int:
             else:
                 family = _ec.clean_backend_name(word)
                 if not family:
-                    return fail(f"'{a.backend}' is not a make of graphics card Strata knows. Use nvidia, amd, intel or auto.", 2)
+                    return fail(f"'{a.backend}' is not a make of graphics card Strata knows. Use nvidia, amd, intel, vulkan or auto.", 2)
                 os.environ[_ec.ENV_BACKEND] = family          # this launch and everything it starts
-                made = _ec.MAKE_NAMES[family]
-                if a.plan:
-                    backend_note = f"With --backend {word} the engine for {made} cards is used. Nothing is remembered by --plan."
+                if family == "vulkan":                        # not a make of card: the Recursive Flint engine on any Vulkan device
+                    if a.plan:
+                        backend_note = "With --backend vulkan the Vulkan engine (Recursive Flint only) is used. Nothing is remembered by --plan."
+                    else:
+                        _ec.save_backend(family)
+                        backend_note = ("The Vulkan engine (Recursive Flint only) is used, now and next time. "
+                                        "`strata launch --backend auto` goes back to the PC's own choice.")
                 else:
-                    _ec.save_backend(family)
-                    backend_note = (f"The engine for {made} cards is used, now and next time. "
-                                    "`strata launch --backend auto` goes back to the PC's own choice.")
+                    made = _ec.MAKE_NAMES[family]
+                    if a.plan:
+                        backend_note = f"With --backend {word} the engine for {made} cards is used. Nothing is remembered by --plan."
+                    else:
+                        _ec.save_backend(family)
+                        backend_note = (f"The engine for {made} cards is used, now and next time. "
+                                        "`strata launch --backend auto` goes back to the PC's own choice.")
         try:
             from strata_control import feed_models, intel_app
             if intel_app.engine_is_intel():              # only an Intel PC needs it: the SYCL tier list is the one decision that waits for the feed's engine (the other backends use the release's own default)

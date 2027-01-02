@@ -670,6 +670,13 @@ def check_flint(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float | Non
     try:
         from strata_control import flint_family, flint_fit
         backend = {"amd": "hip", "intel": "sycl", "apple": "metal"}.get(str(vendor or "").lower(), "cuda")
+        try:                                            # the person's own choice (--backend vulkan / STRATA_ENGINE_BACKEND / the saved one) names the lane
+            from strata_control import engine_component as _ec
+            be, _how = _ec.detect_backend()
+            if be in flint_family.BACKENDS:
+                backend = be
+        except Exception:                               # noqa: BLE001 - a backend that cannot be told falls back to the card's make
+            pass
         if not flint_family.backend_shipped(backend):
             out.append(Notice("warn", flint_family.not_shipped_words(backend), "It will not start on this computer in this release."))
         elif flint_family.preview_words(backend):

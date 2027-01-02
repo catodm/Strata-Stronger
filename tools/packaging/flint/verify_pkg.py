@@ -108,6 +108,8 @@ def build_id_problems(folder: Path, component) -> list[str]:
             out.append(f"build_id {bid!r} names no oneAPI toolchain for sycl backend")
         if component.backend == "metal" and "+metal" not in bid:
             out.append(f"build_id {bid!r} names no Metal toolchain for metal backend")
+        if component.backend == "vulkan" and "+vulkan" not in bid:
+            out.append(f"build_id {bid!r} names no Vulkan toolchain for vulkan backend")
     build = folder / "BUILD.json"
     if build.is_file():
         try:

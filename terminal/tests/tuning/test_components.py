@@ -164,8 +164,13 @@ class TestCompatibility(StoreCase):
         self.assertTrue(C.backend_supported("cuda", "linux-x86_64")[0])
         self.assertTrue(C.backend_supported("sycl", "linux-x86_64")[0])
 
+    def test_vulkan_is_a_known_backend(self):
+        for platform in ("linux-x86_64", "windows-x86_64"):
+            ok, why = C.backend_supported("vulkan", platform)
+            self.assertTrue(ok, (platform, why))
+
     def test_an_unknown_backend_is_refused(self):
-        ok, why = C.backend_supported("vulkan", "linux-x86_64")
+        ok, why = C.backend_supported("opencl", "linux-x86_64")
         self.assertFalse(ok)
         self.assertIn("unknown backend family", why)
 
