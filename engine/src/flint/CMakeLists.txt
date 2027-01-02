@@ -134,11 +134,14 @@ elseif(STRATA_ENABLE_METAL)
 elseif(STRATA_ENABLE_VULKAN)
   find_package(Vulkan REQUIRED)
   find_program(FLINT_GLSLAC NAMES glslc glslc.exe HINTS "$ENV{VULKAN_SDK}/bin" REQUIRED)
+  # The kernels are compiled and embedded at configure time, so reconfigure when they change.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/flint_kernels.comp")
   # Compile each compute kernel from vulkan/flint_kernels.comp to SPIR-V and embed the words so the
   # executable needs no external .spv file at start-up (same idea as the embedded Metal source).
-  set(_flint_vulkan_names rms_scale rmsnorm headnorm matvec swiglu axpy softcap rope scores_f32 scores_f16 softmax out_f32 out_f16)
+  set(_flint_vulkan_names rms_scale rmsnorm headnorm matvec matvec_q3k matvec_q4k matvec_q5k matvec_q6k swiglu pad kv_write_f32 kv_write_f16 axpy softcap rope scores_f32 scores_f16 softmax out_f32 out_f16)
   set(_flint_vulkan_defs FLINT_KERNEL_RMSSCALE FLINT_KERNEL_RMSNORM FLINT_KERNEL_HEADNORM
-      FLINT_KERNEL_MATVEC FLINT_KERNEL_SWIGLU FLINT_KERNEL_AXPY FLINT_KERNEL_SOFTCAP FLINT_KERNEL_ROPE
+      FLINT_KERNEL_MATVEC FLINT_KERNEL_MATVEC_Q3K FLINT_KERNEL_MATVEC_Q4K FLINT_KERNEL_MATVEC_Q5K FLINT_KERNEL_MATVEC_Q6K
+      FLINT_KERNEL_SWIGLU FLINT_KERNEL_PAD FLINT_KERNEL_KV_WRITE_F32 FLINT_KERNEL_KV_WRITE_F16 FLINT_KERNEL_AXPY FLINT_KERNEL_SOFTCAP FLINT_KERNEL_ROPE
       FLINT_KERNEL_ATTN_SCORES FLINT_KERNEL_ATTN_SCORES FLINT_KERNEL_ATTN_SOFTMAX FLINT_KERNEL_ATTN_OUTPUT
       FLINT_KERNEL_ATTN_OUTPUT)
   list(LENGTH _flint_vulkan_names _flint_vulkan_count)

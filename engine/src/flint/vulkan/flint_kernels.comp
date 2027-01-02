@@ -1,10 +1,10 @@
 // flint_kernels.comp - GLSL compute kernels for the Vulkan lane of the Flint engine.
 //
 // One source, compiled once per kernel by glslc into SPIR-V and embedded in the executable.
-// The lane streams dequantized float32 weight rows from the host (shared scalar decoder) and runs
-// the same single-pass float32 arithmetic as the Metal lane; attention reads the KV cache as
-// 32-bit words, either as float32 or as packed IEEE half pairs (FLINT_KV_FP16). All kernels use
-// 64-thread groups; the sum and softmax kernels simply guard on their one/head count.
+// Packed K-quant weight blocks are decoded directly by the matvec shaders, while other formats
+// stream dequantized float32 rows from the host decoder; attention reads the KV cache as 32-bit
+// words, either as float32 or as packed IEEE half pairs (FLINT_KV_FP16). All kernels use
+// 64-thread groups; the small kernels guard on their count.
 
 #version 450
 layout(local_size_x = 64) in;
@@ -46,16 +46,25 @@ double exp_double(double x) {
 layout(push_constant) uniform Pc { uint n; uint eps_bits; } pc;
 layout(std430, set = 0, binding = 0) readonly buffer B0 { float x[]; } b0;
 layout(std430, set = 0, binding = 1) writeonly buffer B1 { float scale[]; } b1;
+shared double sh_red[64];
 void main() {
-    if (gl_GlobalInvocationID.x != 0u) return;
+    const uint lane = gl_LocalInvocationID.x;
     double ss = 0.0;
-    for (uint i = 0u; i < pc.n; ++i) {
+    for (uint i = lane; i < pc.n; i += 64u) {
         const double v = double(b0.x[i]);
         ss += v * v;
     }
-    const float mean = float(ss / double(pc.n));
-    const float sum = mean + uintBitsToFloat(pc.eps_bits);
-    b1.scale[0] = 1.0 / float(sqrt(double(sum)));
+    sh_red[lane] = ss;
+    barrier();
+    for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) sh_red[lane] += sh_red[lane + stride];
+        barrier();
+    }
+    if (lane == 0u) {
+        const float mean = float(sh_red[0] / double(pc.n));
+        const float sum = mean + uintBitsToFloat(pc.eps_bits);
+        b1.scale[0] = 1.0 / float(sqrt(double(sum)));
+    }
 }
 #endif
 
@@ -99,19 +108,315 @@ void main() {
 #endif
 
 #if defined(FLINT_KERNEL_MATVEC)
-layout(push_constant) uniform Pc { uint rows; uint cols; uint out_offset; } pc;
+// One workgroup per output row: 64 lanes stride over the row and reduce the double partial
+// sums in shared memory. Float weights here are the host-decoded fallback and raw F32 tensors.
+layout(push_constant) uniform Pc { uint rows; uint cols; uint out_offset; uint w_off; uint alpha_bits; uint flags; } pc;
 layout(std430, set = 0, binding = 0) readonly buffer B0 { float w[]; } b0;
 layout(std430, set = 0, binding = 1) readonly buffer B1 { float x[]; } b1;
-layout(std430, set = 0, binding = 2) writeonly buffer B2 { float y[]; } b2;
+layout(std430, set = 0, binding = 2) buffer B2 { float y[]; } b2;
+shared double sh_red[64];
 void main() {
-    const uint row = gl_GlobalInvocationID.x;
+    const uint row = gl_WorkGroupID.x;
     if (row >= pc.rows) return;
-    const uint off = row * pc.cols;
-    // Double accumulation mirrors the reference matvec and keeps wide rows with large Q8_K
-    // activations within the quant-parity tolerance.
+    const uint lane = gl_LocalInvocationID.x;
+    const uint wbase = pc.w_off >> 2u;
+    const uint off = wbase + row * pc.cols;
+    // Double accumulation mirrors the reference matvec for the host-decoded fallback rows.
     double acc = 0.0;
-    for (uint i = 0u; i < pc.cols; ++i) acc += double(b0.w[off + i]) * double(b1.x[i]);
-    b2.y[pc.out_offset + row] = float(acc);
+    for (uint i = lane; i < pc.cols; i += 64u) acc += double(b0.w[off + i]) * double(b1.x[i]);
+    sh_red[lane] = acc;
+    barrier();
+    for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) sh_red[lane] += sh_red[lane + stride];
+        barrier();
+    }
+    if (lane == 0u) {
+        const uint idx = pc.out_offset + row;
+        const float val = float(sh_red[0]);
+        if ((pc.flags & 1u) != 0u) {
+            precise float prod = uintBitsToFloat(pc.alpha_bits) * val;
+            precise float sum = b2.y[idx] + prod;
+            b2.y[idx] = sum;
+        } else {
+            b2.y[idx] = val;
+        }
+    }
+}
+#endif
+
+#if defined(FLINT_KERNEL_MATVEC_Q4K) || defined(FLINT_KERNEL_MATVEC_Q5K) || defined(FLINT_KERNEL_MATVEC_Q3K) || defined(FLINT_KERNEL_MATVEC_Q6K)
+// Quantized matvec kernels read the packed block bytes directly. Each 32-element chunk of a
+// 256-element block is handled by one lane; 64 lanes cover a row and reduce in double.
+layout(push_constant) uniform Pc { uint rows; uint cols; uint out_offset; uint w_off; uint alpha_bits; uint flags; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { uint wb[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float x[]; } b1;
+layout(std430, set = 0, binding = 2) buffer B2 { float y[]; } b2;
+shared double sh_red[64];
+
+uint rd_byte(uint i) {
+    const uint j = pc.w_off + i;
+    return (b0.wb[j >> 2u] >> (8u * (j & 3u))) & 0xffu;
+}
+// Four consecutive packed bytes at an arbitrary 4-byte aligned word base and byte shift.
+uint l4(uint wi, uint sh) {
+    const uint w = b0.wb[wi];
+    if (sh == 0u) return w;
+    return (w >> sh) | (b0.wb[wi + 1u] << (32u - sh));
+}
+float rd_f16(uint i) {
+    const uint h = rd_byte(i) | (rd_byte(i + 1u) << 8u);
+    const uint sign = (h & 0x8000u) << 16u;
+    const uint exp = (h >> 10u) & 0x1fu;
+    const uint man = h & 0x3ffu;
+    uint bits;
+    if (exp == 0u) {
+        if (man == 0u) {
+            bits = sign;
+        } else {
+            uint e = 0u;
+            uint m = man;
+            while ((m & 0x400u) == 0u) {
+                m <<= 1u;
+                e += 1u;
+            }
+            bits = sign | ((127u - 14u - e) << 23u) | ((m & 0x3ffu) << 13u);
+        }
+    } else if (exp == 0x1fu) {
+        bits = sign | 0x7f800000u | (man << 13u);
+    } else {
+        bits = sign | ((exp + 127u - 15u) << 23u) | (man << 13u);
+    }
+    return uintBitsToFloat(bits);
+}
+
+void main() {
+    const uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows) return;
+    const uint lane = gl_LocalInvocationID.x;
+    const uint chunks = pc.cols >> 5u;              // 32-element chunks per row
+    const uint row_blocks = pc.cols >> 8u;          // 256-element blocks per row
+#if defined(FLINT_KERNEL_MATVEC_Q4K)
+    const uint block_bytes = 144u;
+#elif defined(FLINT_KERNEL_MATVEC_Q5K)
+    const uint block_bytes = 176u;
+#elif defined(FLINT_KERNEL_MATVEC_Q3K)
+    const uint block_bytes = 110u;
+#else
+    const uint block_bytes = 210u;
+#endif
+    const uint row_base = row * row_blocks * block_bytes;
+    double acc = 0.0;
+    for (uint chunk = lane; chunk < chunks; chunk += 64u) {
+        float ksum = 0.0;
+        const uint blk = row_base + (chunk >> 3u) * block_bytes;
+        const uint sub = chunk & 7u;
+        const uint xoff = chunk << 5u;
+#if defined(FLINT_KERNEL_MATVEC_Q4K) || defined(FLINT_KERNEL_MATVEC_Q5K)
+        const uint g = sub >> 1u;
+        const uint hi = sub & 1u;
+        const float d = rd_f16(blk);
+        const float dmin = rd_f16(blk + 2u);
+        // scale_min_k4 for subblock j = sub.
+        uint sc_s, sc_m;
+        if (sub < 4u) {
+            sc_s = rd_byte(blk + 4u + sub) & 63u;
+            sc_m = rd_byte(blk + 8u + sub) & 63u;
+        } else {
+            sc_s = (rd_byte(blk + 8u + sub) & 15u) | ((rd_byte(blk + 4u + sub - 4u) >> 6u) << 4u);
+            sc_m = (rd_byte(blk + 8u + sub) >> 4u) | ((rd_byte(blk + 4u + sub) >> 6u) << 4u);
+        }
+        const float d0 = d * float(sc_s);
+        const float n0 = dmin * float(sc_m);
+#if defined(FLINT_KERNEL_MATVEC_Q4K)
+        const uint qbase = blk + 16u + 32u * g;
+#else
+        const uint qbase = blk + 48u + 32u * g;
+        const uint hbase = blk + 16u;
+        const uint wi_h = (pc.w_off + hbase) >> 2u;
+        const uint sh_h = ((pc.w_off + hbase) & 3u) * 8u;
+        const uint hshift = 2u * g + hi;
+#endif
+        const uint wi_q = (pc.w_off + qbase) >> 2u;
+        const uint sh_q = ((pc.w_off + qbase) & 3u) * 8u;
+        const uint nibshift = 4u * hi;
+        for (uint w = 0u; w < 8u; ++w) {
+            const uint v = l4(wi_q + w, sh_q);
+#if defined(FLINT_KERNEL_MATVEC_Q5K)
+            const uint hv = l4(wi_h + w, sh_h) >> hshift;
+#endif
+            for (uint e = 0u; e < 4u; ++e) {
+                const uint qb = (v >> (8u * e + nibshift)) & 15u;
+#if defined(FLINT_KERNEL_MATVEC_Q5K)
+                const uint q = qb | (((hv >> (8u * e)) & 1u) << 4u);
+#else
+                const uint q = qb;
+#endif
+                const uint l = 4u * w + e;
+                const precise float wv = d0 * float(q) - n0;
+                ksum += wv * b1.x[xoff + l];
+            }
+        }
+        acc += double(ksum);
+#elif defined(FLINT_KERNEL_MATVEC_Q3K)
+        const uint h = sub >> 2u;
+        const uint s = sub & 3u;
+        const float d = rd_f16(blk + 108u);
+        const uint t0 = 8u * h + 2u * s;
+        const uint sca = blk + 96u;
+        const uint u0lo = t0 < 8u ? (rd_byte(sca + t0) & 15u) : (rd_byte(sca + t0 - 8u) >> 4u);
+        const uint u0hi = (rd_byte(sca + 8u + (t0 & 3u)) >> (2u * (t0 >> 2u))) & 3u;
+        const uint u1 = t0 + 1u;
+        const uint u1lo = u1 < 8u ? (rd_byte(sca + u1) & 15u) : (rd_byte(sca + u1 - 8u) >> 4u);
+        const uint u1hi = (rd_byte(sca + 8u + (u1 & 3u)) >> (2u * (u1 >> 2u))) & 3u;
+        const int su0 = int(u0lo + 16u * u0hi) - 32;
+        const int su1 = int(u1lo + 16u * u1hi) - 32;
+        const uint wi_lo = (pc.w_off + blk + 32u + 32u * h) >> 2u;
+        const uint sh_lo = ((pc.w_off + blk + 32u + 32u * h) & 3u) * 8u;
+        const uint wi_hi = (pc.w_off + blk) >> 2u;
+        const uint sh_hi = ((pc.w_off + blk) & 3u) * 8u;
+        const uint hb_shift = 4u * h + s;
+        for (uint w = 0u; w < 8u; ++w) {
+            const uint lv = l4(wi_lo + w, sh_lo) >> (2u * s);
+            const uint hv = l4(wi_hi + w, sh_hi);
+            for (uint e = 0u; e < 4u; ++e) {
+                const uint lo = (lv >> (8u * e)) & 3u;
+                const uint hb = (hv >> (8u * e + hb_shift)) & 1u;
+                const int q = hb != 0u ? int(lo) : int(lo) - 4;
+                const uint l = 4u * w + e;
+                const int sc = l < 16u ? su0 : su1;
+                const precise float wv = (d * float(sc)) * float(q);
+                ksum += wv * b1.x[xoff + l];
+            }
+        }
+        acc += double(ksum);
+#else
+        const uint n = sub >> 2u;
+        const uint k = sub & 3u;
+        const float d = rd_f16(blk + 208u);
+        const uint data_off = blk + 64u * n + ((k == 1u || k == 3u) ? 32u : 0u);
+        const uint wi_a = (pc.w_off + data_off) >> 2u;
+        const uint sh_a = ((pc.w_off + data_off) & 3u) * 8u;
+        const uint qh_off = blk + 128u + 32u * n;
+        const uint wi_qh = (pc.w_off + qh_off) >> 2u;
+        const uint sh_qh = ((pc.w_off + qh_off) & 3u) * 8u;
+        const uint nibshift = (k >= 2u) ? 4u : 0u;
+        const uint sbyte0 = rd_byte(blk + 192u + 8u * n + 2u * k);
+        const uint sbyte1 = rd_byte(blk + 192u + 8u * n + 2u * k + 1u);
+        const int sc0 = sbyte0 >= 128u ? int(sbyte0) - 256 : int(sbyte0);
+        const int sc1 = sbyte1 >= 128u ? int(sbyte1) - 256 : int(sbyte1);
+        for (uint w = 0u; w < 8u; ++w) {
+            const uint av = l4(wi_a + w, sh_a) >> nibshift;
+            const uint hv = l4(wi_qh + w, sh_qh) >> (2u * k);
+            for (uint e = 0u; e < 4u; ++e) {
+                const uint q = ((av >> (8u * e)) & 15u) | (((hv >> (8u * e)) & 3u) << 4u);
+                const uint l = 4u * w + e;
+                const int sc = l < 16u ? sc0 : sc1;
+                const precise float wv = (d * float(sc)) * float(int(q) - 32);
+                ksum += wv * b1.x[xoff + l];
+            }
+        }
+        acc += double(ksum);
+#endif
+    }
+    sh_red[lane] = acc;
+    barrier();
+    for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+        if (lane < stride) sh_red[lane] += sh_red[lane + stride];
+        barrier();
+    }
+    if (lane == 0u) {
+        const uint idx = pc.out_offset + row;
+        const float val = float(sh_red[0]);
+        if ((pc.flags & 1u) != 0u) {
+            precise float prod = uintBitsToFloat(pc.alpha_bits) * val;
+            precise float sum = b2.y[idx] + prod;
+            b2.y[idx] = sum;
+        } else {
+            b2.y[idx] = val;
+        }
+    }
+}
+#endif
+
+#if defined(FLINT_KERNEL_KV_WRITE_F32)
+// Copies the projected K/V rows into the paged FP32 KV cache on the device.
+layout(push_constant) uniform Pc { uint width; uint dst_elem; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { float ksrc[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float vsrc[]; } b1;
+layout(std430, set = 0, binding = 2) writeonly buffer B2 { float kdst[]; } b2;
+layout(std430, set = 0, binding = 3) writeonly buffer B3 { float vdst[]; } b3;
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.width) return;
+    b2.kdst[pc.dst_elem + i] = b0.ksrc[i];
+    b3.vdst[pc.dst_elem + i] = b1.vsrc[i];
+}
+#endif
+
+#if defined(FLINT_KERNEL_KV_WRITE_F16)
+// Packed IEEE half KV write matching the host f32_to_f16 bit rules. One invocation per pair.
+layout(push_constant) uniform Pc { uint width; uint dst_elem; } pc;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { float ksrc[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float vsrc[]; } b1;
+layout(std430, set = 0, binding = 2) writeonly buffer B2 { uint kdst[]; } b2;
+layout(std430, set = 0, binding = 3) writeonly buffer B3 { uint vdst[]; } b3;
+
+uint f32_to_f16_bits(float f) {
+    const uint bits = floatBitsToUint(f);
+    const uint sign = (bits >> 16u) & 0x8000u;
+    const uint exp = (bits >> 23u) & 0xffu;
+    const uint man = bits & 0x7fffffu;
+    if (exp == 0xffu) {
+        if (man == 0u) return sign | 0x7c00u;
+        return sign | 0x7e00u;
+    }
+    if (exp == 0u) return sign;
+    const int e = int(exp) - 127 + 15;
+    if (e >= 0x1f) return sign | 0x7bffu;
+    if (e <= 0) {
+        if (e < -10) return sign;
+        const uint m = man | 0x800000u;
+        const int shift = 14 - e;
+        uint h = m >> uint(shift);
+        const uint rem = m & ((1u << uint(shift)) - 1u);
+        const uint mid = 1u << uint(shift - 1);
+        if (rem > mid || (rem == mid && (h & 1u) != 0u)) ++h;
+        return sign | h;
+    }
+    uint h = (uint(e) << 10u) | (man >> 13u);
+    const uint rem = man & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (h & 1u) != 0u)) ++h;
+    if ((h & 0x7c00u) == 0x7c00u) return sign | 0x7bffu;
+    return sign | h;
+}
+
+void main() {
+    const uint pairs = pc.width >> 1u;
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pairs) return;
+    const uint k0 = f32_to_f16_bits(b0.ksrc[2u * i]);
+    const uint k1 = f32_to_f16_bits(b0.ksrc[2u * i + 1u]);
+    const uint v0 = f32_to_f16_bits(b1.vsrc[2u * i]);
+    const uint v1 = f32_to_f16_bits(b1.vsrc[2u * i + 1u]);
+    const uint d = (pc.dst_elem >> 1u) + i;
+    b2.kdst[d] = k0 | (k1 << 16u);
+    b3.vdst[d] = v0 | (v1 << 16u);
+}
+#endif
+
+#if defined(FLINT_KERNEL_PAD)
+// Writes a zero-filled destination vector with one slice copied from the source vector.
+layout(push_constant) uniform Pc { uint total; uint pad_off; uint width; uint src_off; } pc;
+layout(std430, set = 0, binding = 0) writeonly buffer B0 { float dst[]; } b0;
+layout(std430, set = 0, binding = 1) readonly buffer B1 { float src[]; } b1;
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.total) return;
+    if (i >= pc.pad_off && i < pc.pad_off + pc.width) {
+        b0.dst[i] = b1.src[pc.src_off + i - pc.pad_off];
+    } else {
+        b0.dst[i] = 0.0;
+    }
 }
 #endif
 
