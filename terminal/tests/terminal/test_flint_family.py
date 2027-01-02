@@ -108,6 +108,36 @@ def test_apex_resolution():
     assert fam.resolve_apex("APEX11-I-NANO") == "APEX11-I-Nano"
 
 
+def test_apex_local_file_resolution():
+    import tempfile
+    from strata_control import flint_fit
+    name = "Flint-v1.1-APEX-Compact.gguf"
+    for build in fam.APEX_BUILDS:
+        assert fam.build_of_file("some/dir/" + fam.APEX_FILENAMES[build]) == build
+        assert fam.resolve_build(fam.APEX_FILENAMES[build]) == build
+        assert fam.resolve_build(fam.APEX_FILENAMES[build].lower()) == build
+        assert fam.resolve_build(build.lower()) == build
+        assert fam.files_of(build) == [fam.APEX_FILENAMES[build]]
+    assert fam.resolve_build(name) == "APEX11-Compact"
+    assert fam.files_of("APEX11-Compact") == [name]
+    assert fam.size_of(name) == 18_473_884_640
+    assert fam.apex_file("APEX11-Compact") == name
+    assert flint_fit.memory_gb("APEX11-Compact") == 18.5
+    row = flint_fit.fit_row("APEX11-Compact", 31.1, 32, context=32768)
+    assert row["build"] == "APEX11-Compact"
+    assert row["weight_gb"] == round(18_473_884_640 / 1024 ** 3, 1)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        target = folder / name
+        target.write_bytes(b"GGUF")
+        assert fam.local_model_in(folder) == target
+        assert fam.local_model_in(target) == target
+        assert fam.local_model_in(folder, "APEX11-Compact") == target
+        assert name in fam.local_files(folder)
+    assert fam.build_of_file("Flint-v1.1-APEX-NotThere.gguf") is None
+    assert fam.resolve_build("APEX11-NotThere") is None
+
+
 def test_flint_fit_and_shape():
     from strata_control import flint_fit, shape_engine
     assert shape_engine.FLINT_SHAPE in shape_engine.CUSTOM_SHAPES

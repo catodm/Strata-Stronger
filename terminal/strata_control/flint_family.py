@@ -306,23 +306,25 @@ def apex_url(build: str) -> str:
 
 
 def apex_build_of_file(filename: str) -> str | None:
-    for build, name in APEX_FILENAMES.items():
-        if name == filename:
+    name = str(filename).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for build, fname in APEX_FILENAMES.items():
+        if fname.lower() == name:
             return build
     return None
 
 
 def resolve_apex(name: str) -> str:
-    """Accepts an APEX build id ('ABLIT-APEX-I-Nano'), a filename, or a lowercase variant."""
+    """Accepts an APEX build id ('ABLIT-APEX-I-Nano'), a filename or path, or a lowercase variant."""
     if name in APEX_FILENAMES:
         return name
-    if name in APEX_FILES:
-        return apex_build_of_file(name) or name
-    norm = name.replace("_", "-").upper()
+    hit = apex_build_of_file(name)
+    if hit is not None:
+        return hit
+    norm = str(name).replace("_", "-").upper()
     for build in APEX_BUILDS:
         if build.replace("_", "-").upper() == norm:
             return build
-    raise KeyError("unknown Flint APEX build: " + name)
+    raise KeyError("unknown Flint APEX build: " + str(name))
 
 
 def sources_doc() -> dict:
@@ -531,10 +533,10 @@ def build_of_file(path) -> str | None:
         return None
     name = str(path).replace("\\", "/").rsplit("/", 1)[-1].lower()
     low_path = str(path).replace("\\", "/").lower()
-    for b, fname in MODEL_FILES.items():
+    for b, fname in {**MODEL_FILES, **APEX_FILENAMES}.items():
         if fname.lower().rsplit("/", 1)[-1] == name:
             return b
-    for b, fname in MODEL_FILES.items():
+    for b, fname in {**MODEL_FILES, **APEX_FILENAMES}.items():
         if fname.lower() == low_path:
             return b
     return None
@@ -555,7 +557,10 @@ def resolve_build(name: str | None) -> str | None:
     for b in ALL_BUILDS:
         if MODEL_FILES[b].lower().rsplit("/", 1)[-1] == s.lower() or MODEL_FILES[b].lower() == s.lower().replace("\\", "/"):
             return b
-    return None
+    try:
+        return resolve_apex(s)
+    except KeyError:
+        return None
 
 
 def build_repo(build: str) -> tuple[str, str, str]:
@@ -583,6 +588,8 @@ def sources(build: str) -> list[str]:
 
 
 def size_of(name: str) -> int | None:
+    if name in APEX_BYTES:
+        return APEX_BYTES[name]
     return FILE_BYTES.get(name)
 
 
@@ -592,6 +599,8 @@ def pin_of(name: str) -> tuple[int, str] | None:
 
 def files_of(build: str) -> list[str]:
     b = resolve_build(build) or build
+    if b in APEX_FILENAMES:
+        return [APEX_FILENAMES[b]]
     if b == "BF16":
         return list(BF16_FILES)
     return [build_file(b)]
@@ -603,7 +612,7 @@ def local_files(folder) -> set[str]:
     p = __import__("pathlib").Path(str(folder))
     if not p.is_dir():
         return set()
-    known = set(FILE_BYTES)
+    known = set(FILE_BYTES) | set(APEX_FILES)
     by_name = {k.rsplit("/", 1)[-1]: k for k in known}
     out = set()
     for f in p.rglob("*"):
@@ -656,7 +665,7 @@ def local_model_in(folder, build: str | None = None):
             hit = find_names([APEX_FILENAMES[ab]])
             if hit is not None:
                 return hit
-    for b in ALL_BUILDS:
+    for b in ALL_BUILDS + APEX_BUILDS:
         hit = find_names(files_of(b))
         if hit is not None:
             return hit

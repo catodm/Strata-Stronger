@@ -183,7 +183,7 @@ def launch_plan(
 
 def memory_gb(build: str) -> float:
     b = fam.resolve_build(build) or fam.DEFAULT_BUILD
-    return round(sum(fam.FILE_BYTES.get(f, 0) for f in fam.files_of(b)) / 1e9, 1)
+    return round(sum(fam.size_of(f) or 0 for f in fam.files_of(b)) / 1e9, 1)
 
 
 def fit_row(
@@ -205,7 +205,7 @@ def fit_row(
     b = fam.resolve_build(build) or fam.DEFAULT_BUILD
     p = plan(vram_gb, ram_gb, build=b, context=context, parallel=parallel, is_uma=is_uma, sm_major=sm_major, gpus=gpus, kv=kv)
     rec = recommend(vram_gb, ram_gb, is_uma=is_uma, sm_major=sm_major, gpus=gpus)
-    weight_gib = sum(fam.FILE_BYTES.get(f, 0) for f in fam.files_of(b)) / (1024 ** 3)
+    weight_gib = sum(fam.size_of(f) or 0 for f in fam.files_of(b)) / (1024 ** 3)
     cache_gib = p.kv_gib
     spill_gib = p.kv_spill_gib
     total_vram = max(0.0, float(vram_gb))      # the lane runs on one card

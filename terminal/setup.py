@@ -9734,6 +9734,7 @@ def _start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open
         refresh_dflash2_vocab(drafting.data_dir_of(cfg["args"]), cfg.get("draft_vocab", "cjk"))
     cmd = [sys.executable, str(ROOT / "serve" / "server.py"), "--engine", "strata", "--config", str(cfg_path),
            "--port", str(port or cfg.get("port", 8080))]
+    vk = cfg.get("backend") == "vulkan"                # the Vulkan engine picks its own device: no vendor card list or engine rebuild
     if cfg.get("backend") == "hip":                    # AMD, numbered as HIP numbers them (setup's KFD order)
         if WIN and not component:
             hip_runtime_beside_exe(Path(cfg["exe"]).parent)   # #468 #461: also fixes a 0.1.34 install
@@ -9763,13 +9764,15 @@ def _start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open
                       and amd_problem(x) is None), None)
             if g is not None:
                 ok(f"GPU: {g['name']} ({g['vram_gb']:.0f} GB, AMD)")
+    elif vk:
+        found = []
     else:
         found = gpus()
         global OLD_GPUS                                # Pascal / Volta: named on this start, or this model's CUDA 12 engine
         OLD_GPUS = OLD_GPUS or old_gpus_opt_in(found, gpu if isinstance(gpu, list) else [gpu] if gpu is not None else
                                                cfg.get("gpu") if isinstance(cfg.get("gpu"), list) else [cfg.get("gpu")],
                                                12 if config_toolkit(cfg) == 12 else None, ling=cfg.get("arch") == "ling32", qwen4=cfg.get("arch") == qwen4_family.ARCH)
-    if cfg.get("backend") == "hip":
+    if cfg.get("backend") == "hip" or vk:
         pass
     elif isinstance(gpu, list):                        # --gpus: saved, this model runs on these cards from now on
         check_gpus(gpu, found, yes=yes, named=True)
@@ -9786,9 +9789,9 @@ def _start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open
         cfg = offer_together(cfg_path, cfg, yes)
     use = gpu if gpu is not None else cfg.get("gpu")
     # #364 #384: a resident low-RAM config on several GPUs; #498: a UD-Q4_K_XL config with its RAM budget (by hand)
-    if isinstance(use, list) and (split_mmap(cfg) | split_budget(cfg)):
+    if not vk and isinstance(use, list) and (split_mmap(cfg) | split_budget(cfg)):
         write_config(cfg_path, cfg)
-    if cfg.get("backend") == "hip":
+    if cfg.get("backend") == "hip" or vk:
         pass
     elif isinstance(use, list):
         check_gpus(use, found, "(chosen for this model) ", yes=True, named=True)
@@ -10853,6 +10856,14 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
             else:
                 _archs = ("apple-gpu",)
             _out = engine_component.engine_dir(shape_engine.root(shape))
+            _old = _out / f"0.1.92-{_plat}-{_fb}"
+            if (_old / engine_component.MANIFEST).is_file():
+                try:
+                    _old_meta = json.loads((_old / engine_component.MANIFEST).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    _old_meta = {}
+                if _old_meta.get("build_id") == "local-flint-0.1.92":       # replace this PC's own earlier build, keep feed packages
+                    shutil.rmtree(_old)
             _pkg = _pe.build(out_dir, _fb, "0.1.92", _plat, _out, entry=exe_name, archs=_archs,
                              build_id="local-flint-0.1.92", shape=shape, check_reader=False)
             ok(f"installed as {shape_engine.component_id(shape)} component: {_pkg}")
@@ -16875,7 +16886,10 @@ def install_flint(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
             say(f"  {i}) {magenta}{b:15s}{reset} {flint_family.BUILD_ABOUT[b]}; download {dl_gb:.1f} GB   <- {fit_tag}{rec_tag}")
         rec_idx = str(menu.index(rec_model) + 1) if rec_model in menu else "1"
         model = menu[int(ask("Which size?", [str(i) for i in range(1, len(menu) + 1)], rec_idx, a.yes)) - 1]
-    ok(f"size: {model}" + ("" if (a.model or local is not None) else "   (chosen for this PC)"))
+    ok(f"size: {model}" + ("   (third-party APEX quantization)" if model in flint_family.APEX_BUILDS else "") + ("" if (a.model or local is not None) else "   (chosen for this PC)"))
+    if model in flint_family.APEX_BUILDS and local is None:
+        fail(f"{model} is a third-party APEX build, which Strata does not download",
+             "use --gguf-dir pointing at your APEX GGUF file (or a folder holding it)")
     tag = run_tag(a, family, fdef, model)
     kv_word = str(getattr(a, "kv", None) or flint_family.DEFAULT_KV).lower()
     if kv_word not in flint_family.KV_FORMATS:
@@ -16972,7 +16986,10 @@ def install_flint(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     say()
     say("All set.")
     say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (any API key; model name: {flint_family.ARCH})")
-    return 0
+    say(f"  Next time:        just run {'START-HERE.bat' if WIN else './setup.sh'} (or {script.name}) - it starts right away")
+    if getattr(a, "no_start", False):
+        return 0
+    return start(cfg_path, port)
 
 
 def mac_flint_setup(a) -> int:
