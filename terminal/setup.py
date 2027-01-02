@@ -10832,7 +10832,10 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
         # Make the locally built Flint engine a real shape component too, so later `strata launch --family flint`
         # finds it without a release package in the feed (the feed of this version has no strata-flint entry yet).
         try:
-            _tools = str(ROOT / "tools" / "packaging")
+            _pack = next((p for p in (ROOT.parent / "tools" / "packaging", ROOT / "tools" / "packaging") if (p / "package_engine.py").is_file()), None)
+            if _pack is None:
+                raise ImportError("package_engine.py was not found in tools/packaging")
+            _tools = str(_pack)
             if _tools not in sys.path:
                 sys.path.insert(0, _tools)
             import package_engine as _pe
@@ -10849,7 +10852,7 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
                 _archs = ("vulkan",)
             else:
                 _archs = ("apple-gpu",)
-            _out = shape_engine.engine_dir(shape_engine.root(shape))
+            _out = engine_component.engine_dir(shape_engine.root(shape))
             _pkg = _pe.build(out_dir, _fb, "0.1.92", _plat, _out, entry=exe_name, archs=_archs,
                              build_id="local-flint-0.1.92", shape=shape, check_reader=False)
             ok(f"installed as {shape_engine.component_id(shape)} component: {_pkg}")
@@ -10874,7 +10877,7 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
                 exe_path = eng / shape_engine.exe_name(shape)
                 SHAPE_ENGINE["local_exe"] = str(exe_path)
                 meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
-                lib_dirs = cuda_lib_dirs(cuda_tk) if (not hip and not sys.platform == "darwin") else []
+                lib_dirs = cuda_lib_dirs(cuda_tk) if fb == "cuda" else []       # Vulkan loads the system loader, SYCL its runtime, Metal the OS frameworks
                 return llama, eng, meta, lib_dirs, gpu, "none"
     found = shape_engine_fetch(a)
     if found is None:
